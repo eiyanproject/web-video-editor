@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import Icon from './Icon'
+import FolderPicker from './FolderPicker'
+import { CONTAINERS, MODES, type ExportMode, type Job } from './ExportPanel'
 import { fmtDate } from './lib/shared'
 
 // The cut-list library. One row per saved edit, which since 2026-11-24 means
@@ -36,6 +38,59 @@ type ImportReport = {
 }
 
 type Sort = 'saved' | 'name' | 'kept'
+
+/** One cut list sent to batch convert. `id` is the server job it became;
+ *  `error` says why it never became one. */
+type BatchItem = {
+  title: string; name: string; id?: string; error?: string
+  /** The job's outcome, copied the first time it is seen finished. The
+   *  server keeps only the newest 50 finished jobs and forgets all of them on
+   *  a restart, so without this the first items of a long batch would turn
+   *  from "done" into "gone" while the rest were still converting. */
+  final?: Pick<Job, 'status' | 'message' | 'outputs' | 'verified'>
+}
+
+/** What a batch item shows, derived from its job on every poll. */
+type ItemState = 'waiting' | 'converting' | 'done' | 'failed' | 'cancelled' | 'gone'
+
+// The batch is remembered in the browser only so a reload can find its jobs
+// again. The queue itself is the server's - the same one every single export
+// goes through, run one at a time by `max_parallel_jobs` - so it carries on
+// whether this page is open or not.
+const BATCH_KEY = 'veditor.convertBatch'
+const loadBatch = (): BatchItem[] => {
+  try {
+    const v = JSON.parse(localStorage.getItem(BATCH_KEY) ?? '[]')
+    return Array.isArray(v) ? v : []
+  } catch {
+    return []
+  }
+}
+
+/** The live job if the server still lists it, else the outcome remembered. */
+const jobOf = (it: BatchItem, jobs: Map<string, Job>) => (it.id ? jobs.get(it.id) : undefined) ?? it.final
+
+const stateOf = (it: BatchItem, jobs: Map<string, Job>): ItemState => {
+  if (it.error) return 'failed'
+  const j = jobOf(it, jobs)
+  // Neither listed nor remembered as finished: it was still waiting or
+  // converting when the server restarted, and jobs live in memory only.
+  if (!j) return 'gone'
+  if (j.status === 'queued') return 'waiting'
+  if (j.status === 'running') return 'converting'
+  if (j.status === 'done') return 'done'
+  if (j.status === 'cancelled') return 'cancelled'
+  return 'failed'
+}
+
+const STATE_STYLE: Record<ItemState, string> = {
+  waiting: 'bg-white/10 text-white/60',
+  converting: 'bg-indigo-500/30 text-indigo-100',
+  done: 'bg-emerald-500/25 text-emerald-100',
+  failed: 'bg-red-500/25 text-red-100',
+  cancelled: 'bg-white/5 text-white/40',
+  gone: 'bg-white/5 text-white/40',
+}
 
 /** A browser download from bytes we already hold, so export and database
  *  download share one path and neither needs a GET the server has to
@@ -93,6 +148,18 @@ export default function SavedCuts({
   const [report, setReport] = useState<(ImportReport & { payload: unknown }) | null>(null)
   const fileInput = useRef<HTMLInputElement | null>(null)
   const search = useRef<HTMLInputElement | null>(null)
+
+  // Batch convert. One shared set of settings for the whole batch - a cut list
+  // stores its cuts and nothing about how to export them - with the same
+  // choices the editor's Export panel offers.
+  const [cMode, setCMode] = useState<ExportMode>('merge')
+  const [container, setContainer] = useState('')
+  const [exact, setExact] = useState(true)
+  const [overwrite, setOverwrite] = useState(false)
+  const [outputDir, setOutputDir] = useState('')
+  const [showPicker, setShowPicker] = useState(false)
+  const [batch, setBatch] = useState<BatchItem[]>(loadBatch)
+  const [jobs, setJobs] = useState<Job[]>([])
 
   const load = async () => {
     setLoading(true)
@@ -202,6 +269,155 @@ export default function SavedCuts({
       setBusy(null)
     }
   }
+
+  // ---------------------------------------------------------------- convert
+
+  // The export folder is the one setting shared with the editor, Batch remux
+  // and Settings, and changes are written back so the four never disagree.
+  const serverOutputDir = useRef<string | null>(null)
+  useEffect(() => {
+    fetch('/api/settings').then((r) => r.json()).then((d) => {
+      serverOutputDir.current = d.output_dir ?? ''
+      setOutputDir(d.output_dir ?? '')
+    }).catch(() => {})
+  }, [])
+  useEffect(() => {
+    if (serverOutputDir.current === null || outputDir === serverOutputDir.current) return
+    const t = setTimeout(() => {
+      fetch('/api/settings', {
+        method: 'PUT', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ output_dir: outputDir }),
+      })
+        .then(() => { serverOutputDir.current = outputDir })
+        .catch(() => {})
+    }, 800)
+    return () => clearTimeout(t)
+  }, [outputDir])
+
+  useEffect(() => { localStorage.setItem(BATCH_KEY, JSON.stringify(batch)) }, [batch])
+
+  // Until the first answer arrives every remembered job would read as "gone".
+  const [jobsLoaded, setJobsLoaded] = useState(false)
+  const refreshJobs = async () => {
+    try {
+      setJobs(await (await fetch('/api/jobs')).json())
+      setJobsLoaded(true)
+    } catch { /* transient */ }
+  }
+  useEffect(() => { refreshJobs() }, [])
+
+  const jobById = useMemo(() => new Map(jobs.map((j) => [j.id, j])), [jobs])
+
+  // Copy each outcome into the batch the first time it is seen finished.
+  useEffect(() => {
+    setBatch((b) => {
+      let changed = false
+      const n = b.map((it) => {
+        if (it.final || it.error || !it.id) return it
+        const j = jobById.get(it.id)
+        if (!j || j.status === 'queued' || j.status === 'running') return it
+        changed = true
+        return { ...it, final: { status: j.status, message: j.message, outputs: j.outputs, verified: j.verified } }
+      })
+      return changed ? n : b
+    })
+  }, [jobById])
+  const states = batch.map((it) => stateOf(it, jobById))
+  const waiting = batch.filter((_, i) => states[i] === 'waiting')
+  const current = batch.find((_, i) => states[i] === 'converting')
+  const batchLive = !!waiting.length || !!current
+  // The newest batch entry for each cut list, for the badge on its row.
+  const latest = useMemo(() => {
+    const m = new Map<string, number>()
+    batch.forEach((it, i) => m.set(it.title, i))
+    return m
+  }, [batch])
+
+  // Poll fast while the batch has work left, not at all once it is finished.
+  useEffect(() => {
+    if (!batchLive) return
+    const id = setInterval(refreshJobs, 1000)
+    return () => clearInterval(id)
+  }, [batchLive])
+
+  /** Queue every ticked cut list as its own export. They all go to the server
+   *  at once and it runs them one after another; nothing here drives the
+   *  order, so closing the tab does not stop the batch. A cut list that cannot
+   *  be queued is recorded as failed with the reason, and the rest still go. */
+  const convertSelected = async () => {
+    const chosen = selected
+    if (!chosen.length) return
+    setBusy('convert')
+    setErr(null)
+    try {
+      // The summaries carry counts, not segments; the bundle export returns
+      // the full cut lists for exactly these titles in one request.
+      const r = await fetch('/api/edits/export', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ titles: chosen.map((x) => x.title) }),
+      })
+      const d = await r.json()
+      if (!r.ok) throw new Error(d.error ?? r.statusText)
+      const full = new Map<string, { source: string; segments: { start: number; end: number; keep: boolean }[] }>(
+        (d.edits ?? []).map((e: any) => [e.title, e]),
+      )
+
+      const added: BatchItem[] = []
+      for (const row of chosen) {
+        const it: BatchItem = { title: row.title, name: row.name }
+        const e = full.get(row.title)
+        const kept = (e?.segments ?? []).filter((s) => s.keep)
+        if (!row.exists) it.error = 'the film is not at that path any more'
+        else if (!e) it.error = 'this cut list is no longer in the database'
+        else if (!kept.length) it.error = 'nothing is kept in this cut list'
+        else {
+          try {
+            const x = await fetch('/api/export', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                source: e.source,
+                segments: kept.map((s) => ({ start: s.start, end: s.end })),
+                mode: cMode, container, output_dir: outputDir, overwrite, exact,
+              }),
+            })
+            const xd = await x.json()
+            if (!x.ok) throw new Error(xd.error ?? x.statusText)
+            it.id = xd.id
+          } catch (er: any) {
+            it.error = `not queued: ${er.message ?? er}`
+          }
+        }
+        added.push(it)
+      }
+      setBatch((b) => [...b, ...added])
+      await refreshJobs()
+      const queued = added.filter((x) => x.id).length
+      say(`Queued ${queued} of ${added.length} for conversion${queued < added.length ? ` · ${added.length - queued} could not be queued` : ''}`)
+    } catch (e: any) {
+      setErr(`Convert failed: ${e.message ?? e}`)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const cancelJobs = async (ids: string[]) => {
+    await Promise.all(ids.map((id) => fetch(`/api/jobs/${id}/cancel`, { method: 'POST' }).catch(() => {})))
+    await refreshJobs()
+  }
+
+  /** Cancel what has not started. The one converting keeps going; it has its
+   *  own stop button, because throwing away a nearly-finished file is a
+   *  different decision from not starting the rest. */
+  const cancelRemaining = () => cancelJobs(waiting.map((it) => it.id!))
+
+  /** Drop finished entries from the list. Never touches a job still to run. */
+  const clearFinished = () =>
+    setBatch((b) => b.filter((it) => {
+      const s = stateOf(it, jobById)
+      return s === 'waiting' || s === 'converting'
+    }))
 
   // ---------------------------------------------------------------- import
 
@@ -432,7 +648,136 @@ export default function SavedCuts({
           <button onClick={() => setPicked(new Set())} className="text-indigo-100/60 hover:text-indigo-100">
             clear
           </button>
+
+          {/* Batch convert: the same settings as the editor's Export panel,
+              shared by every ticked cut list. */}
+          <div className="flex w-full flex-wrap items-center gap-2 border-t border-indigo-400/20 pt-2">
+            <span className="font-medium text-indigo-100/80">Convert</span>
+            <div className="flex overflow-hidden rounded border border-white/15">
+              {MODES.map(([m, label, tip]) => (
+                <button key={m} onClick={() => setCMode(m)} title={tip}
+                  className={`px-2 py-0.5 ${cMode === m ? 'bg-indigo-500/70 text-white' : 'hover:bg-white/10'}`}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <select value={container} onChange={(e) => setContainer(e.target.value)}
+              title="Container. Changing it is a remux - the video is never re-encoded."
+              className="rounded bg-white/10 px-1.5 py-0.5 outline-none">
+              {CONTAINERS.map((c) => <option key={c.v} value={c.v}>{c.label}</option>)}
+            </select>
+            <button onClick={() => setShowPicker(true)} title="Browse for the output folder"
+              className="shrink-0 rounded bg-white/10 px-2 py-0.5 hover:bg-white/20">
+              <Icon name="folderOpen" />
+            </button>
+            <input
+              value={outputDir}
+              onChange={(e) => setOutputDir(e.target.value.replace(/[\r\n\t]/g, '').replace(/^\s+/, ''))}
+              placeholder="output folder…"
+              className="min-w-[10rem] flex-1 rounded bg-white/10 px-2 py-0.5 font-mono outline-none placeholder:font-sans placeholder:text-white/25"
+            />
+            <label className="flex shrink-0 items-center gap-1 text-white/70"
+              title="Cut exactly where you asked, rebuilding only the partial GOP at each boundary. A clip that cannot be cut frame-exact (variable frame rate, or a codec with no MPEG-TS route) snaps to keyframes instead, the same as in the editor.">
+              <input type="checkbox" checked={exact} onChange={(e) => setExact(e.target.checked)} />
+              frame-exact
+            </label>
+            <label className="flex shrink-0 items-center gap-1 text-white/45" title="Replace a file of the same name">
+              <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
+              overwrite
+            </label>
+            <button
+              onClick={convertSelected}
+              disabled={!!busy || !outputDir.trim()}
+              title={!outputDir.trim()
+                ? 'Set an output folder first'
+                : 'Queue every ticked cut list. They convert one after another; a failure does not stop the rest.'}
+              className="shrink-0 rounded bg-indigo-500 px-3 py-1 font-medium text-white hover:bg-indigo-400 disabled:opacity-40">
+              {busy === 'convert' ? 'Queueing…' : `Convert selected (${selected.length})`}
+            </button>
+            {selected.some((r) => !r.exists) && (
+              <span className="text-amber-200/80">
+                {selected.filter((r) => !r.exists).length} whose film is gone will be listed as failed
+              </span>
+            )}
+          </div>
         </div>
+      )}
+
+      {/* ---------------------------------------------- convert queue */}
+      {!!batch.length && jobsLoaded && (
+        <div className="border-b border-white/10 bg-white/[0.02] px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium text-white/75">Convert queue</span>
+            <span className="text-white/40">
+              {(['done', 'converting', 'waiting', 'failed', 'cancelled', 'gone'] as ItemState[])
+                .map((s) => [s, states.filter((x) => x === s).length] as const)
+                .filter(([, n]) => n)
+                .map(([s, n]) => `${n} ${s}`)
+                .join(' · ')}
+            </span>
+            <div className="flex-1" />
+            {current && (
+              <button onClick={() => cancelJobs([current.id!])}
+                title="Stop the conversion in progress. Its partial file is removed."
+                className="shrink-0 rounded bg-red-500/15 px-2.5 py-1 text-red-200 hover:bg-red-500/30">
+                Stop current
+              </button>
+            )}
+            <button onClick={cancelRemaining} disabled={!waiting.length}
+              title="Cancel everything still waiting. The one converting now carries on."
+              className="shrink-0 rounded bg-red-500/15 px-2.5 py-1 text-red-200 hover:bg-red-500/30 disabled:opacity-30">
+              Cancel remaining{waiting.length ? ` (${waiting.length})` : ''}
+            </button>
+            <button onClick={clearFinished} disabled={batch.length === waiting.length + (current ? 1 : 0)}
+              title="Remove finished entries from this list. The files are not touched."
+              className={btn}>
+              Clear finished
+            </button>
+          </div>
+          <div className="mt-2 max-h-48 overflow-y-auto rounded bg-black/20">
+            {batch.map((it, i) => {
+              const s = states[i]
+              const live = it.id ? jobById.get(it.id) : undefined
+              const j = jobOf(it, jobById)
+              const detail = it.error
+                ?? (s === 'gone' ? 'no longer on the server - it restarted before this one finished'
+                  : s === 'done' && j ? (j.verified ? j.outputs.map((o) => o.split('/').pop()).join(', ') : `unverified · ${j.message}`)
+                  : j?.message ?? '')
+              return (
+                <div key={`${it.id ?? 'x'}-${i}`} className="flex items-center gap-2 border-t border-white/5 px-2 py-1 first:border-t-0">
+                  <span className={`w-20 shrink-0 rounded px-1.5 py-0.5 text-center text-[10px] ${STATE_STYLE[s]}`}>
+                    {s === 'converting' && live ? `${Math.round(live.progress * 100)}%` : s}
+                  </span>
+                  <span className="w-64 shrink-0 truncate text-white/80" title={it.name}>{it.name}</span>
+                  {s === 'converting' && live && (
+                    <div className="h-1.5 w-32 shrink-0 overflow-hidden rounded bg-white/10">
+                      <div className="h-full bg-indigo-400 transition-[width]" style={{ width: `${Math.round(live.progress * 100)}%` }} />
+                    </div>
+                  )}
+                  <span className={`min-w-0 flex-1 truncate ${s === 'failed' ? 'text-red-200/80' : 'text-white/35'}`} title={detail}>
+                    {detail}
+                  </span>
+                  {(s === 'waiting' || s === 'converting') && (
+                    <button onClick={() => cancelJobs([it.id!])}
+                      title={s === 'waiting' ? 'Take this one out of the queue' : 'Stop this conversion'}
+                      className="shrink-0 rounded px-1.5 py-0.5 text-white/50 hover:bg-red-500/20 hover:text-red-200">
+                      <Icon name="close" />
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
+
+      {showPicker && (
+        <FolderPicker
+          title="Choose the export folder"
+          initial={outputDir}
+          onClose={() => setShowPicker(false)}
+          onPick={(p) => { setOutputDir(p); setShowPicker(false) }}
+        />
       )}
 
       {err && (
@@ -526,6 +871,17 @@ export default function SavedCuts({
                         ●
                       </span>
                       <span className="truncate text-white/80">{r.name}</span>
+                      {jobsLoaded && latest.has(r.title) && (() => {
+                        const i = latest.get(r.title)!
+                        const s = states[i]
+                        const j = batch[i].id ? jobById.get(batch[i].id!) : undefined
+                        return (
+                          <span className={`shrink-0 rounded px-1.5 text-[10px] ${STATE_STYLE[s]}`}
+                            title="Batch convert status">
+                            {s === 'converting' && j ? `converting ${Math.round(j.progress * 100)}%` : s}
+                          </span>
+                        )
+                      })()}
                     </div>
                     <div className="truncate pl-4 font-mono text-[10px] text-white/25">{r.source}</div>
                   </td>

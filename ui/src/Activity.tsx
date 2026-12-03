@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import Icon from './Icon'
+import { activeJob } from './lib/shared'
 
 /**
  * Jobs and log, in the space under the timeline.
@@ -36,7 +37,7 @@ export default function Activity() {
   const [jobs, setJobs] = useState<Job[]>([])
   const [log, setLog] = useState<LogRow[]>([])
 
-  const active = jobs.find((j) => j.status === 'running' || j.status === 'queued')
+  const active = activeJob(jobs)
 
   // Fast while something is running, lazy otherwise - the same cadence the rest
   // of the app polls at, so a busy box is not being asked twice a second by

@@ -14,7 +14,7 @@ import Batch from './Batch'
 import SavedCuts from './SavedCuts'
 import { useSegments, splitAt, toggleKeep, mergeAt, moveBoundary, snapToKeyframe, normalise, cutCost } from './segments'
 import {
-  type Entry, fmtSize, fmtDate, parseTimecode, fmtTimecode, displayAspect, PHONE_PORT,
+  type Entry, fmtSize, fmtDate, parseTimecode, fmtTimecode, displayAspect, PHONE_PORT, activeJob,
 } from './lib/shared'
 
 // Paths are absolute container paths throughout. No root/rel pairs: you can
@@ -298,7 +298,7 @@ export default function App() {
       fetch('/api/jobs')
         .then((r) => r.json())
         .then((js: any[]) => {
-          setRunningJob(js.find((j) => j.status === 'running' || j.status === 'queued') ?? null)
+          setRunningJob(activeJob(js) ?? null)
           setLastFinished(js.reduce((m, j) => Math.max(m, j.finished_at || 0), 0))
         })
         .catch(() => {})

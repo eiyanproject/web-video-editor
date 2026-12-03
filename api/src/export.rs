@@ -147,6 +147,25 @@ pub struct Job {
     pub total_seconds: f64,
     pub snapped: Vec<SnapNote>,
     pub verified: bool,
+    /// Queue position: strictly increasing in the order jobs were posted.
+    /// Admission goes to the lowest queued `seq`, so the queue is first in,
+    /// first out.
+    pub seq: u64,
+}
+
+static JOB_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// A fresh job id and its queue position.
+///
+/// The id used to be `seconds * 1000 + a random u16`, which collides whenever
+/// two jobs land within about a minute of each other with unlucky suffixes -
+/// and a collision silently replaced the first job in the map while both ran.
+/// A batch convert posts dozens at once, which made that a real chance per
+/// batch. The sequence number makes ids unique within a run; the timestamp
+/// keeps them unique across restarts.
+fn next_job() -> (String, u64) {
+    let seq = JOB_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    (format!("{:x}-{:x}", now(), seq), seq)
 }
 
 #[derive(Clone, Default)]
@@ -213,34 +232,52 @@ async fn wait_for_slot(st: &AppState, id: &str) -> bool {
 
         let limit = st.settings.read().await.max_parallel_jobs.max(1);
 
-        let running = {
+        // Registered BEFORE the check, so a job ending between the check and
+        // the wait still wakes this one. With first-in-first-out that matters:
+        // if the head of the queue misses its wake-up, nobody else may take
+        // the slot in its place, and the whole queue idles until the backstop.
+        let mut woken = std::pin::pin!(st.jobs.slot_free.notified());
+        woken.as_mut().enable();
+
+        let (running, ahead) = {
             let _admit = st.jobs.admission.lock().await;
             let running = st.jobs.running_count().await;
-            if running < limit {
+            // First in, first out. Every waiter wakes on the same notification
+            // and races for this lock, so without this the order a batch ran in
+            // was whichever task the scheduler happened to wake first.
+            let ahead = {
+                let m = st.jobs.map.read().await;
+                let mine = m.get(id).map(|j| j.seq).unwrap_or(0);
+                m.values().filter(|j| j.status == "queued" && j.seq < mine).count()
+            };
+            if running < limit && ahead == 0 {
                 st.jobs
                     .set(id, |j| {
                         j.status = "running".into();
                         j.message = "starting".into();
                     })
                     .await;
+                // The next in line may fit too (max_parallel_jobs above 1),
+                // and it lost the race to this one rather than to the limit.
+                st.jobs.slot_free.notify_waiters();
                 return true;
             }
-            running
+            (running, ahead)
         };
 
         st.jobs
             .set(id, |j| {
-                j.message = format!("waiting — {running} job(s) already running");
+                j.message = if ahead > 0 {
+                    format!("waiting — {ahead} ahead in the queue")
+                } else {
+                    format!("waiting — {running} job(s) already running")
+                };
             })
             .await;
 
         // Woken the moment a job ends. The timeout is a backstop only, so a
         // notification lost to a race cannot strand the queue forever.
-        let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            st.jobs.slot_free.notified(),
-        )
-        .await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), woken).await;
     }
 }
 
@@ -1217,7 +1254,7 @@ pub async fn start_export(
         }
     }
 
-    let id = format!("{:x}", now() as u128 * 1000 + (rand_suffix() as u128));
+    let (id, seq) = next_job();
     let job = Job {
         id: id.clone(),
         source: req.source.clone(),
@@ -1231,6 +1268,7 @@ pub async fn start_export(
         total_seconds: 0.0,
         snapped: vec![],
         verified: false,
+        seq,
     };
     st.jobs.map.write().await.insert(id.clone(), job);
     tracing::info!("export {id} queued: {} ({} segments)", req.source, req.segments.len());
@@ -1266,17 +1304,23 @@ pub async fn start_export(
     Ok(Json(serde_json::json!({ "id": id })))
 }
 
-fn rand_suffix() -> u16 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    std::time::SystemTime::now().hash(&mut h);
-    (h.finish() & 0xffff) as u16
-}
-
 pub async fn list_jobs(State(st): State<AppState>) -> Json<Vec<Job>> {
+    // Every queued and running job, plus the newest 50 finished ones. A flat
+    // "newest 50" cut the OLDEST off first, and in a queue the oldest are the
+    // ones running: a batch of more than 50 hid the job in progress, so no
+    // client could show its progress, stop it, or even tell the queue was busy.
     let mut v: Vec<Job> = st.jobs.map.read().await.values().cloned().collect();
-    v.sort_by(|a, b| b.started_at.cmp(&a.started_at));
-    v.truncate(50);
+    // Newest first, by queue position: `started_at` is whole seconds, so a
+    // batch posted in one second came back in hash-map order.
+    v.sort_by(|a, b| b.seq.cmp(&a.seq));
+    let mut finished = 0;
+    v.retain(|j| {
+        if j.status == "running" || j.status == "queued" {
+            return true;
+        }
+        finished += 1;
+        finished <= 50
+    });
     Json(v)
 }
 
@@ -1532,7 +1576,7 @@ pub async fn start_repair(
         }
     }
 
-    let id = format!("{:x}", now() as u128 * 1000 + (rand_suffix() as u128));
+    let (id, seq) = next_job();
     st.jobs.map.write().await.insert(
         id.clone(),
         Job {
@@ -1548,6 +1592,7 @@ pub async fn start_repair(
             total_seconds: 0.0,
             snapped: vec![],
             verified: false,
+            seq,
         },
     );
     tracing::info!("repair {id} queued: {}", req.source);

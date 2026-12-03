@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  type Entry, fmtSize, fmtDate, fmtTimecode, displayAspect,
+  type Entry, fmtSize, fmtDate, fmtTimecode, displayAspect, activeJob as pickActiveJob,
 } from '../lib/shared'
 // The real probe shape, not a second copy of it - the API grows fields and a
 // duplicate here would quietly go stale.
@@ -184,7 +184,7 @@ export default function PhoneApp() {
     return () => clearTimeout(t)
   }, [segs, loaded?.abs])
 
-  const activeJob = jobs.find((j) => j.status === 'running' || j.status === 'queued')
+  const activeJob = pickActiveJob(jobs)
 
   // Polled even when this phone started nothing, because the job queue is
   // shared: an export launched from the desktop has to lock this editor too, or

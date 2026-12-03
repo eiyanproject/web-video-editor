@@ -69,6 +69,19 @@ export function displayAspect(p: { width: number; height: number; sar?: string }
   return (p.width * num) / (p.height * den)
 }
 
+/**
+ * The job worth showing from `/api/jobs`: the one running, else the next to.
+ *
+ * The list comes newest first, so "the first running-or-queued job" is the
+ * LAST one queued. With one export at a time that never mattered; with a
+ * batch queued behind it, every progress bar showed a job that had not
+ * started, and its stop button cancelled that one instead of the one running.
+ */
+export function activeJob<J extends { status: string }>(jobs: J[]): J | undefined {
+  return jobs.find((j) => j.status === 'running')
+    ?? [...jobs].reverse().find((j) => j.status === 'queued')
+}
+
 /** The port the phone UI is served on. The desktop header links to it, and the
  *  dev stack and nginx both listen there. One number, one place. */
 export const PHONE_PORT = Number(import.meta.env.VITE_PHONE_PORT ?? 5274)

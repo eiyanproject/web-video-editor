@@ -27,6 +27,7 @@ back to the share.
 | Export | frame-exact or keyframe-snap; single / separate / safe join; container remux |
 | Saved cut lists | one SQLite database beside the settings, keyed by title |
 | Cut-list library | the *Saved cuts* tab: search, open, JSON export/import, database download, bulk delete |
+| Batch convert | tick saved cut lists, convert them as one queue - same export path, one shared set of settings |
 | Batch remux | whole-file container conversion with poster thumbnails |
 | Keyboard | the entire flow; press `?` or `F1` in the app |
 | Phone UI | a separate front end on its own port — §6 |
@@ -177,6 +178,12 @@ is shared: three browsers and a phone all post to the same endpoint, so a limit 
 in any one of them is not a limit. Default 1 because this work is I/O bound on a network
 share - a second concurrent job does not finish the pair sooner, it just makes both
 slower.
+
+**The queue is first in, first out.** Each job takes a `seq` as it is posted and is
+admitted only when no queued job has a lower one. Until batch convert nobody
+relied on order, and the waiters simply raced: the third of three ran second.
+`GET /api/jobs` lists every unfinished job plus the newest 50 finished - a flat
+newest 50 hid the running job behind a long batch.
 
 The claim is guarded by a mutex, because counting the running jobs and then marking
 yourself running has to be indivisible or two jobs admitted in the same instant both see

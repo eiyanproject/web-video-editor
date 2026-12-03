@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import FolderPicker from './FolderPicker'
 import type { Segment } from './segments'
+import { activeJob } from './lib/shared'
 
 export type Job = {
   id: string
@@ -15,12 +16,22 @@ export type Job = {
   snapped: { requested_start: number; requested_end: number; actual_start: number; actual_end: number }[]
 }
 
-const CONTAINERS = [
+// Exported so the Saved cuts tab's batch convert offers exactly these, and
+// the two ways of converting cannot drift apart.
+export const CONTAINERS = [
   { v: '', label: 'same as source' },
   { v: 'mp4', label: 'MP4' },
   { v: 'mkv', label: 'MKV' },
   { v: 'ts', label: 'MPEG-TS' },
   { v: 'mov', label: 'MOV' },
+]
+
+export type ExportMode = 'merge' | 'separate' | 'separate_merge'
+
+export const MODES: readonly (readonly [ExportMode, string, string])[] = [
+  ['merge', 'single file', 'One file, joined directly from the source in a single pass. Fastest.'],
+  ['separate', 'separate files', 'One file per kept segment, nothing joined.'],
+  ['separate_merge', 'safe join', 'Writes each segment as its own complete file, joins those into one, then removes the pieces - you get a single file. Slower and needs temporary space, but far more robust than joining in one pass: use this when a single-file export comes out wrong.'],
 ]
 
 const tc = (t: number) => {
@@ -62,7 +73,7 @@ export default function ExportPanel({
   const kept = segs.filter((s) => s.keep)
   const keptSecs = kept.reduce((n, s) => n + (s.end - s.start), 0)
 
-  const active = jobs.find((j) => j.status === 'running' || j.status === 'queued')
+  const active = activeJob(jobs)
 
   const refresh = async () => {
     try { setJobs(await (await fetch('/api/jobs')).json()) } catch { /* transient */ }
@@ -121,11 +132,7 @@ export default function ExportPanel({
         <span className="font-medium text-white/60">Export</span>
 
         <div className="flex overflow-hidden rounded border border-white/15">
-          {([
-            ['merge', 'single file', 'One file, joined directly from the source in a single pass. Fastest.'],
-            ['separate', 'separate files', 'One file per kept segment, nothing joined.'],
-            ['separate_merge', 'safe join', 'Writes each segment as its own complete file, joins those into one, then removes the pieces - you get a single file. Slower and needs temporary space, but far more robust than joining in one pass: use this when a single-file export comes out wrong.'],
-          ] as const).map(([m, label, tip]) => (
+          {MODES.map(([m, label, tip]) => (
             <button key={m} onClick={() => setMode(m)} title={tip}
               className={`px-2 py-0.5 ${mode === m ? 'bg-indigo-500/70 text-white' : 'hover:bg-white/10'}`}>
               {label}
