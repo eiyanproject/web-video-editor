@@ -187,9 +187,9 @@ export default function PhoneApp() {
   const activeJob = pickActiveJob(jobs)
 
   // Polled even when this phone started nothing, because the job queue is
-  // shared: an export launched from the desktop has to lock this editor too, or
-  // the safety net only catches the case that was never the problem. Fast while
-  // something runs, lazy otherwise.
+  // shared: an export launched from the desktop has to show here too, and keep
+  // this phone's Export button from queueing behind it. Fast while something
+  // runs, lazy otherwise.
   useEffect(() => {
     const poll = () => fetch('/api/jobs').then((r) => r.json()).then(setJobs).catch(() => {})
     poll()
@@ -197,10 +197,11 @@ export default function PhoneApp() {
     return () => clearInterval(id)
   }, [!!activeJob])
 
-  // One ffmpeg job already owns the box. Editing itself is local and costs the
-  // server nothing, but everything that would QUEUE more work is held back:
-  // another export, and loading a clip - which reads the whole file to build a
-  // keyframe index, over the same share the export is streaming through.
+  // Only the Export button waits for a running job. Loading, cutting and
+  // keep/drop used to be held too, and were unlocked on 2026-12-04 at the
+  // user's request: a queued export carries its own copy of the cut list, so
+  // nothing done here can change it. Loading a clip still builds a keyframe
+  // index over the share the export is reading - slower, not wrong.
   const exportBusy = !!activeJob
 
   const seekEdit = (t: number) => {
@@ -235,7 +236,6 @@ export default function PhoneApp() {
   }
 
   const openInEditor = (e: Entry) => {
-    if (exportBusy) { say('Export running — wait before loading another clip'); return }
     setLoaded(e); setSelected(e); setSheet(false)
     say(`Editor: ${e.name}`)
   }
@@ -352,7 +352,7 @@ export default function PhoneApp() {
                     <Icon name="arrowDown" size={16} /> To editor
                   </Tap>
                 ) : (
-                  <Tap onClick={() => openInEditor(selected)} disabled={exportBusy} tone="accent">
+                  <Tap onClick={() => openInEditor(selected)} tone="accent">
                     <Icon name="toEditor" size={16} /> Editor
                   </Tap>
                 )}
@@ -377,10 +377,9 @@ export default function PhoneApp() {
 
               {exportBusy && (
                 <div className="mt-2 rounded-lg border border-amber-400/30 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-100/90">
-                  <span className="font-medium">Export running.</span> Editing is held
-                  until it finishes, so the box is doing one job at a time. The running
-                  export already has its own copy of the cut list — finishing it is not
-                  affected by anything here.
+                  <span className="font-medium">Export running.</span> Keep editing if you
+                  like — the running export has its own copy of the cut list, so nothing
+                  here changes it. Export waits until it finishes.
                 </div>
               )}
 
@@ -427,7 +426,7 @@ export default function PhoneApp() {
               <div className="mt-2 flex items-stretch gap-2">
                 <button
                   onClick={undo}
-                  disabled={!canUndo || exportBusy}
+                  disabled={!canUndo}
                   aria-label="Undo"
                   className="min-h-[52px] w-14 shrink-0 rounded-lg bg-white/10 text-lg transition active:scale-[0.97] disabled:opacity-30"
                 >
@@ -435,14 +434,14 @@ export default function PhoneApp() {
                 </button>
                 <button
                   onClick={cutHere}
-                  disabled={!editDuration || exportBusy}
+                  disabled={!editDuration}
                   className="min-h-[52px] flex-1 rounded-lg bg-indigo-500 text-base font-semibold text-white transition active:scale-[0.98] disabled:opacity-30"
                 >
                   <Icon name="scissors" size={18} /> Cut here
                 </button>
                 <button
                   onClick={redo}
-                  disabled={!canRedo || exportBusy}
+                  disabled={!canRedo}
                   aria-label="Redo"
                   className="min-h-[52px] w-14 shrink-0 rounded-lg bg-white/10 text-lg transition active:scale-[0.97] disabled:opacity-30"
                 >
@@ -452,7 +451,7 @@ export default function PhoneApp() {
 
               <button
                 onClick={uncutHere}
-                disabled={segs.length < 2 || exportBusy}
+                disabled={segs.length < 2}
                 className="mt-2 min-h-[44px] w-full rounded-lg bg-white/10 text-sm text-white/80 transition active:scale-[0.98] disabled:opacity-30"
               >
                 <Icon name="merge" size={16} /> Uncut the nearest cut
@@ -489,7 +488,6 @@ export default function PhoneApp() {
                     </button>
                     <button
                       onClick={() => apply((cur) => toggleKeep(cur, s.id))}
-                      disabled={exportBusy}
                       className={`my-1 mr-1 min-h-[44px] shrink-0 rounded-lg px-4 text-sm active:scale-[0.97] disabled:opacity-40 ${
                         s.keep ? 'bg-white/10 text-white/80' : 'bg-amber-500/20 text-amber-200'
                       }`}
@@ -604,8 +602,7 @@ export default function PhoneApp() {
                 {!e.is_dir && e.is_video && (
                   <button
                     onClick={() => openInEditor(e)}
-                    disabled={exportBusy}
-                    title={exportBusy ? 'An export is running' : 'Open in the editor'}
+                    title="Open in the editor"
                     className="my-1 shrink-0 rounded-lg bg-white/10 px-3 text-sm active:scale-[0.97] disabled:opacity-30"
                   >
                     ⇤

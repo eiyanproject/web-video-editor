@@ -333,6 +333,23 @@ export default function SavedCuts({
     return m
   }, [batch])
 
+  /** Ready to convert: the film is there (the green dot), something is kept,
+   *  and it is not already waiting, converting or converted in this batch
+   *  list. Failed and cancelled count as ready again - that is a retry. Only
+   *  what is on screen, the same rule select-all follows. "Converted" is what
+   *  this list remembers, so once Clear finished drops an entry its cut list
+   *  reads as ready again. */
+  const ready = shown.filter((r) => {
+    if (!r.exists || r.kept === 0) return false
+    const i = latest.get(r.title)
+    if (i === undefined) return true
+    const s = states[i]
+    return s !== 'waiting' && s !== 'converting' && s !== 'done'
+  })
+  // Replaces the selection rather than adding to it: "only the ready ones"
+  // is the point, so nothing ticked earlier may ride along unseen.
+  const selectReady = () => setPicked(new Set(ready.map((r) => r.title)))
+
   // Poll fast while the batch has work left, not at all once it is finished.
   useEffect(() => {
     if (!batchLive) return
@@ -583,6 +600,12 @@ export default function SavedCuts({
             Film gone
           </button>
         </div>
+
+        <button onClick={selectReady} disabled={!ready.length || !jobsLoaded}
+          title="Tick only the cut lists ready to convert: film present, something kept, and not already waiting, converting or converted in the queue below. Replaces the current selection."
+          className={btn}>
+          <Icon name="check" /> Select ready ({jobsLoaded ? ready.length : '…'})
+        </button>
 
         <label className="flex items-center gap-1 text-white/40">
           sort

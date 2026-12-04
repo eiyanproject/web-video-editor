@@ -280,8 +280,15 @@ export default function App() {
   //
   // Polled here rather than only inside ExportPanel, because the queue is
   // shared across every device pointed at this server: an export or a batch
-  // remux started on the phone, or in another browser tab, has to lock this
-  // one too. Fast while something runs, lazy otherwise.
+  // started on the phone, or in another browser tab, shows in the banner here
+  // too. Fast while something runs, lazy otherwise.
+  //
+  // It no longer locks anything. Loading, cutting, undo and keep/drop all
+  // work while a job runs (asked for 2026-12-04): every export carries its own
+  // copy of the cut list from the moment it is queued, so editing here cannot
+  // change a job already in the queue. Only the Convert button waits, in
+  // ExportPanel. The cost is speed - loading a clip builds its keyframe index
+  // over the same share the export is reading.
   const [runningJob, setRunningJob] = useState<{ status: string; message: string } | null>(null)
   // The newest `finished_at` on the queue, which is how anything here learns
   // that a job ENDED.
@@ -723,10 +730,6 @@ export default function App() {
   openPasteRef.current = () => setShowPaste(true)
   loadIntoEditorRef.current = () => {
     if (!selected || selected.is_dir) { say('Select a video first'); return }
-    // Loading reads the whole file to build a keyframe index, over the same
-    // share a running job is already streaming through. This is the one
-    // editor action that actually costs the server something.
-    if (jobBusy) { say('A job is running — wait before loading another clip'); return }
     setLoaded(selected); say(`Loaded ${selected.name}`)
   }
   // The move their workflow actually turns on: take where the preview is and
@@ -765,17 +768,10 @@ export default function App() {
     say(`Segment ${next + 1} of ${segs.length}${seg.keep ? '' : ' (dropped)'}`)
   }
   saveEditRef.current = () => saveEdit(false)
-  // Editing is local and costs the server nothing, but while a job runs the
-  // cut list on screen is no longer the one being exported - so it is held,
-  // the same way the phone holds it, rather than letting the two drift apart.
-  const heldWhileBusy = (f: () => void) => () => {
-    if (jobBusy) { say('A job is running — editing is held until it finishes'); return }
-    f()
-  }
-  splitRef.current = heldWhileBusy(splitHere)
-  toggleRef.current = heldWhileBusy(toggleSelected)
-  undoRef.current = heldWhileBusy(undo)
-  redoRef.current = heldWhileBusy(redo)
+  splitRef.current = splitHere
+  toggleRef.current = toggleSelected
+  undoRef.current = undo
+  redoRef.current = redo
   goUpRef.current = () => { if (parent) openDir(parent) }
 
   // --- unloading ------------------------------------------------------------
@@ -1605,7 +1601,7 @@ export default function App() {
             {runningJob?.status === 'queued' ? 'Job queued' : 'Job running'}
           </span>
           <span className="min-w-0 flex-1 truncate text-amber-100/70">
-            {runningJob?.message || 'working…'} — editing and loading are held until it finishes
+            {runningJob?.message || 'working…'} — you can keep editing; Convert waits until the queue is free
           </span>
           <button onClick={() => setPage('batch')}
             className="shrink-0 rounded px-2 py-1 text-amber-100/80 hover:bg-white/10">
@@ -1854,13 +1850,13 @@ export default function App() {
                       for; undo and redo stay because a cut is the thing you
                       most often want back. The rest has a key and lives in the
                       menu, which is where the key is written down. */}
-                  <Btn title="Cut at the playhead (S)" tone="accent" disabled={jobBusy} onClick={splitHere}>
+                  <Btn title="Cut at the playhead (S)" tone="accent" onClick={splitHere}>
                     <Icon name="scissors" /> Cut here
                   </Btn>
-                  <Btn title="Undo (Ctrl+Z)" disabled={!canUndo || jobBusy} onClick={undo}>
+                  <Btn title="Undo (Ctrl+Z)" disabled={!canUndo} onClick={undo}>
                     <Icon name="undo" />
                   </Btn>
-                  <Btn title="Redo (Ctrl+Shift+Z)" disabled={!canRedo || jobBusy} onClick={redo}>
+                  <Btn title="Redo (Ctrl+Shift+Z)" disabled={!canRedo} onClick={redo}>
                     <Icon name="redo" />
                   </Btn>
                   <Menu label="Edit actions" items={[
@@ -2147,10 +2143,10 @@ export default function App() {
                 it. Cuts and exports are unaffected and repair it automatically; this is only to make
                 the preview play here.
               </span>
-              <button onClick={runFixAudio} disabled={fixBusy || jobBusy}
+              <button onClick={runFixAudio} disabled={fixBusy}
                 title="Writes a playable copy beside the original. The video is copied, not re-encoded, and the copy is deleted again once you export."
                 className="shrink-0 rounded bg-indigo-500/40 px-2.5 py-1 font-medium text-indigo-50 hover:bg-indigo-500/60 disabled:opacity-40">
-                {fixBusy ? 'Repairing…' : jobBusy ? 'Queue busy' : 'Fix audio'}
+                {fixBusy ? 'Repairing…' : 'Fix audio'}
               </button>
             </div>
           )}

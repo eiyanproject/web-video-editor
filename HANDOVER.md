@@ -27,7 +27,7 @@ back to the share.
 | Export | frame-exact or keyframe-snap; single / separate / safe join; container remux |
 | Saved cut lists | one SQLite database beside the settings, keyed by title |
 | Cut-list library | the *Saved cuts* tab: search, open, JSON export/import, database download, bulk delete |
-| Batch convert | tick saved cut lists, convert them as one queue - same export path, one shared set of settings |
+| Batch convert | tick saved cut lists (or *Select ready*), convert them as one queue - same export path, one shared set of settings; editing carries on meanwhile |
 | Batch remux | whole-file container conversion with poster thumbnails |
 | Keyboard | the entire flow; press `?` or `F1` in the app |
 | Phone UI | a separate front end on its own port — §6 |
@@ -190,12 +190,15 @@ yourself running has to be indivisible or two jobs admitted in the same instant 
 the same free slot. And `run_export` runs inside its own task, so a panic cannot leave a
 job marked running forever, holding a slot and silently wedging everything behind it.
 
-**Both front ends lock while a job runs.** Cut, undo/redo, keep/drop and loading a clip
-are all held, on the desktop and the phone, with a banner saying why. Editing is local
-and costs the server nothing, but loading a clip reads the whole file to build a
-keyframe index over the share the job is already using - and a cut list edited mid-export
-is no longer the one being exported. Both poll `/api/jobs` even when they started
-nothing, since a job launched from any device has to lock the others.
+**Only the Convert button waits while a job runs.** Both front ends used to lock
+editing and loading for the length of a job; with batch convert that meant no editing
+for a whole batch, so on 2026-12-04 the lock went. Loading, cutting, undo/redo,
+keep/drop and Fix audio all work; Convert (desktop) and Export (phone) stay disabled,
+with a banner naming the job. An export carries its own copy of the cut list from the
+moment it is queued, so editing one that is waiting cannot change its output -
+measured. The price is speed: loading a clip builds a keyframe index over the share
+the job is reading. Both poll `/api/jobs` even when they started nothing, since a job
+launched from any device has to disable the others' Convert.
 
 **Analysis is capped too, not just exports.** The keyframe index, sprite sheets, the
 waveform and the deep check all read a file end to end, and they were completely
@@ -327,12 +330,10 @@ quick succession throws away the first; and the frame index must round rather th
 floor, because setting frame 7 puts the video at 0.23333 which it reports back as
 0.2333, and flooring that jumps visibly back to frame 6.
 
-While an export is running the editor locks: cut, uncut, undo/redo, keep/drop and
-loading another clip are all held. Editing is local and costs the server nothing, but
-loading a clip reads the whole file to build a keyframe index, over the same share the
-export is streaming through. The job list is polled even when this phone started
-nothing, because the queue is shared - an export launched from the desktop has to lock
-the phone too. The desktop carries the same lock now, driven by the same poll.
+While an export is running only **Export** waits; cut, uncut, undo/redo, keep/drop and
+loading another clip all work (they were held until 2026-12-04 - see §4). The job list
+is polled even when this phone started nothing, because the queue is shared - an
+export launched from the desktop has to disable the phone's Export too.
 
 Everything tappable is at least 44px, nothing depends on hover, and the layout is
 `100dvh` rather than `100vh` so the mobile URL bar does not crop it.
