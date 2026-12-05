@@ -12,13 +12,16 @@ use std::{
 };
 
 use axum::{
-    extract::{Path as AxPath, State},
+    extract::{Path as AxPath, Query, State},
     Json,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, RwLock};
 
-use crate::{media, to_real_path, ApiError, AppState};
+use crate::{
+    db::{self, Db},
+    media, to_real_path, ApiError, AppState,
+};
 
 // ---------------------------------------------------------------- request
 
@@ -124,7 +127,7 @@ fn merge() -> String {
 
 // ---------------------------------------------------------------- job state
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SnapNote {
     pub requested_start: f64,
     pub requested_end: f64,
@@ -132,12 +135,12 @@ pub struct SnapNote {
     pub actual_end: f64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Job {
     pub id: String,
     pub source: String,
     pub mode: String,
-    /// queued | running | done | failed | cancelled
+    /// queued | running | done | failed | cancelled | interrupted
     pub status: String,
     pub progress: f64,
     pub message: String,
@@ -151,6 +154,39 @@ pub struct Job {
     /// Admission goes to the lowest queued `seq`, so the queue is first in,
     /// first out.
     pub seq: u64,
+    /// Unfinished `.part` files this job has open. Never sent to clients: it
+    /// exists so startup recovery can delete exactly what a stopped job was
+    /// writing, and nothing else. Emptied when the job reaches an end state.
+    #[serde(skip)]
+    pub parts: Vec<String>,
+}
+
+impl Job {
+    #[cfg(test)]
+    pub fn new_for_test(id: &str, status: &str) -> Job {
+        let mut j = Job::new(id.to_string(), 1, "src.mp4".into(), "merge".into());
+        j.status = status.to_string();
+        j
+    }
+
+    fn new(id: String, seq: u64, source: String, mode: String) -> Job {
+        Job {
+            id,
+            source,
+            mode,
+            status: "queued".into(),
+            progress: 0.0,
+            message: "queued".into(),
+            outputs: vec![],
+            started_at: now(),
+            finished_at: 0,
+            total_seconds: 0.0,
+            snapped: vec![],
+            verified: false,
+            seq,
+            parts: vec![],
+        }
+    }
 }
 
 static JOB_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -168,7 +204,7 @@ fn next_job() -> (String, u64) {
     (format!("{:x}-{:x}", now(), seq), seq)
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Jobs {
     pub map: Arc<RwLock<HashMap<String, Job>>>,
     /// Running ffmpeg processes, so a job can actually be stopped.
@@ -183,6 +219,8 @@ pub struct Jobs {
     /// counting - 250 queued jobs polling twice a second is 125k comparisons
     /// per second to discover nothing changed.
     slot_free: Arc<tokio::sync::Notify>,
+    /// Where job rows and job logs are kept - see `db.rs`.
+    db: Db,
 }
 
 fn now() -> u64 {
@@ -192,10 +230,104 @@ fn now() -> u64 {
         .unwrap_or(0)
 }
 
+/// Statuses a job never leaves.
+fn is_end_state(status: &str) -> bool {
+    !db::is_unfinished(status)
+}
+
+/// What decides whether a change is worth a database write. Progress and the
+/// "waiting - N ahead" text change every second or so and are deliberately
+/// absent; the message only counts once the job is over, when it is the
+/// outcome.
+fn persist_key(j: &Job) -> String {
+    format!(
+        "{}|{}|{:?}|{:?}|{}|{}|{}",
+        j.status,
+        j.verified,
+        j.outputs,
+        j.parts,
+        j.total_seconds,
+        j.finished_at,
+        if is_end_state(&j.status) { j.message.as_str() } else { "" },
+    )
+}
+
 impl Jobs {
+    pub fn new(db: Db) -> Jobs {
+        Jobs {
+            map: Default::default(),
+            procs: Default::default(),
+            admission: Default::default(),
+            slot_free: Default::default(),
+            db,
+        }
+    }
+
     async fn set<F: FnOnce(&mut Job)>(&self, id: &str, f: F) {
-        if let Some(j) = self.map.write().await.get_mut(id) {
+        let changed = {
+            let mut m = self.map.write().await;
+            let Some(j) = m.get_mut(id) else { return };
+            let before = persist_key(j);
             f(j);
+            if is_end_state(&j.status) {
+                // Finished one way or another: nothing is open any more.
+                j.parts.clear();
+            }
+            (persist_key(j) != before).then(|| j.clone())
+        };
+        if let Some(job) = changed {
+            self.persist(job).await;
+        }
+    }
+
+    /// Writes one job's row. A job that has ended also prunes the history.
+    async fn persist(&self, job: Job) {
+        let id = job.id.clone();
+        let ended = is_end_state(&job.status);
+        let r = self
+            .db
+            .call(move |c| {
+                db::job_save(c, &job)?;
+                if ended {
+                    db::jobs_prune(c, now())?;
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(e) = r {
+            tracing::warn!("job {id}: could not save its record: {e:?}");
+        }
+    }
+
+    /// Records a `.part` file this job has just opened, so a restart can clean
+    /// it up. Persisted at once: the whole point is that it survives a crash.
+    async fn note_part(&self, id: &str, path: String) {
+        self.set(id, |j| {
+            if !j.parts.contains(&path) {
+                j.parts.push(path);
+            }
+        })
+        .await;
+    }
+
+    /// One line in a job's log. Lines are shown to people who were never meant
+    /// to see the library, so they carry counts, codecs and timings - never a
+    /// file name or a path. Use `scrub` on anything that came from outside.
+    pub async fn log(&self, id: &str, level: &str, msg: impl Into<String>) {
+        self.log_lines(id, level, vec![msg.into()]).await;
+    }
+
+    pub async fn log_lines(&self, id: &str, level: &str, lines: Vec<String>) {
+        if lines.is_empty() {
+            return;
+        }
+        let (idc, level, ts) = (id.to_string(), level.to_string(), now());
+        let r = self
+            .db
+            .call(move |c| db::job_log_add(c, &idc, ts, &level, &lines))
+            .await;
+        if let Err(e) = r {
+            tracing::warn!("job {id}: could not write its log: {e:?}");
         }
     }
 
@@ -207,6 +339,55 @@ impl Jobs {
             .filter(|j| j.status == "running")
             .count()
     }
+}
+
+/// True for a word that is plainly a filesystem path. Deliberately narrow:
+/// ffmpeg's own text is full of slashes that are not paths (`kb/s`, `mp4a / 0x..`).
+fn looks_like_path(tok: &str) -> bool {
+    let t = tok.trim_start_matches(|c: char| matches!(c, '\'' | '"' | '(' | '['));
+    let b = t.as_bytes();
+    (t.starts_with('/') && t.len() > 1)
+        || t.starts_with("./")
+        || t.starts_with("../")
+        || t.contains('\\')
+        || (b.len() >= 3 && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\'))
+        || t.matches('/').count() >= 2
+        // What is left of a path once its folder has been replaced.
+        || (t.contains("<path>") && t.contains('/'))
+}
+
+/// Strips file names and paths out of text before it goes in a job log.
+///
+/// `known` is every path the caller knows is in play (an ffmpeg command line,
+/// the source, the destination): each is replaced whole, and so is its file
+/// name, which ffmpeg also prints on its own. Whatever path-shaped word is left
+/// after that goes too.
+pub fn scrub(line: &str, known: &[String]) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for k in known {
+        for piece in k.trim_start_matches("concat:").split('|') {
+            if piece.len() >= 3 {
+                names.push(piece.to_string());
+                if let Some(f) = Path::new(piece).file_name() {
+                    let f = f.to_string_lossy().to_string();
+                    // A bare extension-less word would eat ordinary text.
+                    if f.len() >= 3 && f.contains('.') {
+                        names.push(f);
+                    }
+                }
+            }
+        }
+    }
+    // Longest first, so a folder cannot take a bite out of a file inside it.
+    names.sort_by(|a, b| b.len().cmp(&a.len()));
+    let mut s = line.to_string();
+    for n in &names {
+        s = s.replace(n.as_str(), "<path>");
+    }
+    s.split(' ')
+        .map(|t| if looks_like_path(t) { "<path>" } else { t })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Holds a queued job until the box has a free slot, and marks it running the
@@ -256,6 +437,13 @@ async fn wait_for_slot(st: &AppState, id: &str) -> bool {
                         j.status = "running".into();
                         j.message = "starting".into();
                     })
+                    .await;
+                st.jobs
+                    .log(
+                        id,
+                        "info",
+                        format!("admitted: {} of {limit} slot(s) in use", running + 1),
+                    )
                     .await;
                 // The next in line may fit too (max_parallel_jobs above 1),
                 // and it lost the race to this one rather than to the limit.
@@ -405,6 +593,15 @@ async fn run_ffmpeg(
 ) -> Result<(), String> {
     use tokio::io::{AsyncBufReadExt, BufReader};
 
+    // Everything on the command line that is a path, so the stderr tail can be
+    // cleaned of them before it goes in the job log.
+    let known: Vec<String> = args.iter().filter(|a| a.contains('/')).cloned().collect();
+    // The output is always the last argument. A `.part` one is recorded in the
+    // job row before ffmpeg starts, so a crash mid-write leaves a trail.
+    if let Some(out) = args.last().filter(|a| a.ends_with(".part")) {
+        jobs.note_part(id, out.clone()).await;
+    }
+
     let mut child = tokio::process::Command::new("ffmpeg")
         .args(&args)
         .stdout(std::process::Stdio::piped())
@@ -458,6 +655,15 @@ async fn run_ffmpeg(
     if status.success() {
         Ok(())
     } else {
+        // The whole tail goes in the job log, not just the last line: the last
+        // line is usually `Conversion failed!`, and the reason is above it.
+        let mut lines = vec![format!("ffmpeg failed ({status}); the end of its output follows")];
+        lines.extend(
+            tail.iter()
+                .filter(|l| !l.trim().is_empty())
+                .map(|l| format!("ffmpeg: {}", scrub(l, &known))),
+        );
+        jobs.log_lines(id, "error", lines).await;
         let msg = tail
             .iter()
             .rev()
@@ -558,6 +764,15 @@ async fn run_smart_cut(
     jobs.set(id, |j| {
         j.message = format!("frame-exact · rebuilding {reencoded:.1}s of {total:.0}s");
     })
+    .await;
+    jobs.log(
+        id,
+        "info",
+        format!(
+            "smart-cut: {} piece(s), re-encoding {reencoded:.2}s of {total:.1}s",
+            pieces.len()
+        ),
+    )
     .await;
 
     tokio::fs::create_dir_all(tmp)
@@ -700,6 +915,17 @@ async fn run_smart_cut(
             }
         };
 
+        // Only the rebuilt pieces get a line: a copy is the boring majority,
+        // and a long cut list would otherwise fill the log's line budget
+        // before the outcome was written.
+        if matches!(piece, Piece::Encode { .. }) {
+            jobs.log(
+                id,
+                "info",
+                format!("smart-cut: re-encoding piece {}/{} ({:.2}s)", i + 1, pieces.len(), piece.span()),
+            )
+            .await;
+        }
         run_ffmpeg(jobs, id, args, done, slice, piece.span()).await?;
         done += slice;
         parts.push(part);
@@ -745,6 +971,7 @@ async fn run_smart_cut(
     args.push("-nostats".into());
     args.push(part_out.to_string_lossy().to_string());
 
+    jobs.log(id, "info", format!("smart-cut: joining {} piece(s)", parts.len())).await;
     let r = run_ffmpeg(jobs, id, args, 0.85, 0.15, total).await;
     let _ = tokio::fs::remove_dir_all(tmp).await;
     r?;
@@ -819,11 +1046,15 @@ async fn join_finished_files(
 
 async fn run_export(st: AppState, id: String, req: ExportRequest) {
     let jobs = st.jobs.clone();
+    // The paths this job is about, for scrubbing messages that mention them.
+    let known = vec![req.source.clone(), req.output_dir.trim().to_string()];
     let fail = |msg: String| {
         let jobs = jobs.clone();
         let id = id.clone();
+        let known = known.clone();
         async move {
             tracing::warn!("export {id} failed: {msg}");
+            jobs.log(&id, "error", format!("failed: {}", scrub(&msg, &known))).await;
             jobs.set(&id, |j| {
                 j.status = "failed".into();
                 j.message = msg;
@@ -844,6 +1075,19 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
     };
 
     let kf = media::load_keyframes(&st, &req.source).await.unwrap_or_default();
+    jobs.log(
+        &id,
+        "info",
+        format!(
+            "source: {} {:.1}s, {:.3} fps{}, {} keyframe(s) indexed",
+            probe.video_codec,
+            probe.duration,
+            probe.fps,
+            if probe.vfr { " (variable)" } else { "" },
+            kf.len()
+        ),
+    )
+    .await;
 
     // Frame-exact needs a codec with an MPEG-TS route and a constant frame rate;
     // anything else falls back to snapping rather than producing a bad file.
@@ -853,6 +1097,21 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
         && !probe.vfr
         && !kf.is_empty();
     if req.exact && !exact_ok {
+        jobs.log(
+            &id,
+            "warn",
+            format!(
+                "frame-exact unavailable ({}), falling back to keyframe-snap",
+                if probe.vfr {
+                    "variable frame rate".to_string()
+                } else if kf.is_empty() {
+                    "no keyframe index".to_string()
+                } else {
+                    format!("no re-encode route for {}", probe.video_codec)
+                }
+            ),
+        )
+        .await;
         tracing::warn!(
             "export {id}: frame-exact unavailable for {} (vfr={}), falling back to keyframe-snap",
             probe.video_codec, probe.vfr
@@ -919,6 +1178,15 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
     let repair = audio_repair_args(&probe);
     let bsf = if repair.is_empty() { bsf } else { None };
     if !repair.is_empty() {
+        jobs.log(
+            &id,
+            "info",
+            format!(
+                "audio: source timeline over-declares {:.2}s - rebuilding audio at {}k, video still copied",
+                probe.audio_timeline_drift, audio_kbps(&probe)
+            ),
+        )
+        .await;
         tracing::info!(
             "export {id}: source audio timeline over-declares {:.2}s - rebuilding audio at {}k, video still copied",
             probe.audio_timeline_drift, audio_kbps(&probe)
@@ -931,6 +1199,19 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
         j.snapped = notes.clone();
         j.message = format!("copying {:.0}s", total);
     })
+    .await;
+
+    jobs.log(
+        &id,
+        "info",
+        format!(
+            "plan: {} segment(s), {:.1}s kept, mode {}, {}, container {ext}",
+            segs.len(),
+            total,
+            req.mode,
+            if exact_ok { "frame-exact" } else { "keyframe-snap" },
+        ),
+    )
     .await;
 
     let mut outputs: Vec<String> = Vec::new();
@@ -979,6 +1260,7 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
         // then join those. Otherwise the two buttons would quietly do the same
         // thing whenever exact cutting was on.
         if acc.is_ok() && req.mode == "separate_merge" && outputs.len() > 1 {
+            jobs.log(&id, "info", format!("join: {} finished file(s)", outputs.len())).await;
             match join_finished_files(&jobs, &id, &outdir, &stem, &ext, &outputs, req.overwrite, total).await {
                 Ok(joined) => {
                     for f in &outputs {
@@ -1023,6 +1305,12 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
 
             let base = i as f64 / segs.len() as f64;
             let slice = 1.0 / segs.len() as f64;
+            jobs.log(
+                &id,
+                "info",
+                format!("copy: segment {}/{} ({:.2}s)", i + 1, segs.len(), b - a),
+            )
+            .await;
             if let Err(e) = run_ffmpeg(&jobs, &id, args, base, slice, b - a).await {
                 let _ = tokio::fs::remove_file(&part).await;
                 acc = Err(e);
@@ -1075,6 +1363,7 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
                     args.push("-nostats".into());
                     args.push(part.to_string_lossy().to_string());
 
+                    jobs.log(&id, "info", format!("join: {} finished file(s)", outputs.len())).await;
                     match run_ffmpeg(&jobs, &id, args, 0.9, 0.1, total).await {
                         Err(e) => { let _ = tokio::fs::remove_file(&part).await; acc = Err(e); }
                         Ok(()) => {
@@ -1147,6 +1436,12 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
                 args.push("-nostats".into());
                 args.push(part.to_string_lossy().to_string());
 
+                jobs.log(
+                    &id,
+                    "info",
+                    format!("copy: {} segment(s) in one pass, {:.2}s", segs.len(), total),
+                )
+                .await;
                 let r = run_ffmpeg(&jobs, &id, args, 0.0, 1.0, total).await;
                 let _ = tokio::fs::remove_file(&list).await;
                 match r {
@@ -1163,6 +1458,13 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
     match result {
         Err(e) => {
             let cancelled = e.contains("cancelled");
+            if cancelled {
+                jobs.log(&id, "warn", "cancelled").await;
+            } else {
+                let mut known = known.clone();
+                known.extend(outputs.iter().cloned());
+                jobs.log(&id, "error", format!("failed: {}", scrub(&e, &known))).await;
+            }
             jobs.set(&id, |j| {
                 j.status = if cancelled { "cancelled".into() } else { "failed".into() };
                 j.message = e;
@@ -1186,6 +1488,22 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
                 "export {id} finished: {} file(s), {:.1}s, verify {}",
                 outputs.len(), total, if ok { "ok" } else { "FAILED" }
             );
+            jobs.log(
+                &id,
+                if ok { "info" } else { "error" },
+                format!("verification: {}", if ok { format!("ok, output is {detail}") } else { detail.clone() }),
+            )
+            .await;
+            jobs.log(
+                &id,
+                if ok { "info" } else { "error" },
+                if ok {
+                    format!("done: {} file(s) written", outputs.len())
+                } else {
+                    "failed: the output did not pass verification".to_string()
+                },
+            )
+            .await;
             jobs.set(&id, |j| {
                 j.status = if ok { "done".into() } else { "failed".into() };
                 j.progress = 1.0;
@@ -1215,6 +1533,23 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
     // anything, and killing the preview over a typo'd destination the user is
     // about to correct would be gratuitous.
     drop_repair_for(&st, &src).await;
+}
+
+/// Startup: marks every job the last process left `queued` or `running` as
+/// `interrupted` and deletes the `.part` files that job recorded. Call it once,
+/// before the server accepts requests.
+pub async fn recover_interrupted(db: &Db) {
+    match db.call(|c| db::jobs_recover(c, now())).await {
+        Ok(r) if r.jobs > 0 => tracing::warn!(
+            "{} job(s) were unfinished when the server last stopped: marked interrupted, {} partial output file(s) removed",
+            r.jobs, r.parts_removed
+        ),
+        Ok(_) => {}
+        Err(e) => tracing::error!("could not recover interrupted jobs: {e:?}"),
+    }
+    if let Err(e) = db.call(|c| db::jobs_prune(c, now())).await {
+        tracing::warn!("could not prune the job history: {e:?}");
+    }
 }
 
 /// Most anyone legitimately queues at once is a batch remux of one folder.
@@ -1255,23 +1590,22 @@ pub async fn start_export(
     }
 
     let (id, seq) = next_job();
-    let job = Job {
-        id: id.clone(),
-        source: req.source.clone(),
-        mode: req.mode.clone(),
-        status: "queued".into(),
-        progress: 0.0,
-        message: "queued".into(),
-        outputs: vec![],
-        started_at: now(),
-        finished_at: 0,
-        total_seconds: 0.0,
-        snapped: vec![],
-        verified: false,
-        seq,
-    };
-    st.jobs.map.write().await.insert(id.clone(), job);
-    tracing::info!("export {id} queued: {} ({} segments)", req.source, req.segments.len());
+    let job = Job::new(id.clone(), seq, req.source.clone(), req.mode.clone());
+    st.jobs.map.write().await.insert(id.clone(), job.clone());
+    st.jobs.persist(job).await;
+    st.jobs
+        .log(
+            &id,
+            "info",
+            format!(
+                "queued: export, mode {}, {} segment(s){}",
+                req.mode,
+                req.segments.len(),
+                if req.exact { ", frame-exact requested" } else { "" }
+            ),
+        )
+        .await;
+    tracing::info!("export {id} queued ({} segments)", req.segments.len());
 
     let st2 = st.clone();
     let id2 = id.clone();
@@ -1289,6 +1623,7 @@ pub async fn start_export(
             .is_err()
         {
             tracing::error!("export {id2} panicked; releasing its slot");
+            st2.jobs.log(&id2, "error", "failed: the export task crashed").await;
             st2.jobs
                 .set(&id2, |j| {
                     j.status = "failed".into();
@@ -1304,12 +1639,49 @@ pub async fn start_export(
     Ok(Json(serde_json::json!({ "id": id })))
 }
 
-pub async fn list_jobs(State(st): State<AppState>) -> Json<Vec<Job>> {
+#[derive(Deserialize)]
+pub struct JobsQuery {
+    /// How many finished jobs to return, read from the saved history instead
+    /// of the newest 50 in memory. Absent keeps the old behaviour exactly.
+    #[serde(default)]
+    history: Option<i64>,
+}
+
+pub async fn list_jobs(
+    State(st): State<AppState>,
+    Query(q): Query<JobsQuery>,
+) -> Json<Vec<Job>> {
     // Every queued and running job, plus the newest 50 finished ones. A flat
     // "newest 50" cut the OLDEST off first, and in a queue the oldest are the
     // ones running: a batch of more than 50 hid the job in progress, so no
     // client could show its progress, stop it, or even tell the queue was busy.
     let mut v: Vec<Job> = st.jobs.map.read().await.values().cloned().collect();
+
+    if let Some(n) = q.history {
+        // The Jobs page: this process's jobs plus whatever the database
+        // remembers from before, newest first. Memory wins where both have a
+        // job, because only memory has the live progress.
+        let n = n.clamp(0, db::JOB_HISTORY_MAX);
+        let saved = st
+            .db
+            .call(move |c| db::jobs_finished(c, n))
+            .await
+            .unwrap_or_default();
+        let have: std::collections::HashSet<String> = v.iter().map(|j| j.id.clone()).collect();
+        v.extend(saved.into_iter().filter(|j| !have.contains(&j.id)));
+        // `seq` restarts at 1 with the process, so time comes first.
+        v.sort_by(|a, b| (b.started_at, b.seq).cmp(&(a.started_at, a.seq)));
+        let mut finished = 0;
+        v.retain(|j| {
+            if db::is_unfinished(&j.status) {
+                return true;
+            }
+            finished += 1;
+            finished <= n
+        });
+        return Json(v);
+    }
+
     // Newest first, by queue position: `started_at` is whole seconds, so a
     // batch posted in one second came back in hash-map order.
     v.sort_by(|a, b| b.seq.cmp(&a.seq));
@@ -1324,6 +1696,24 @@ pub async fn list_jobs(State(st): State<AppState>) -> Json<Vec<Job>> {
     Json(v)
 }
 
+/// One job's saved log. Works for a job from before the last restart too,
+/// since both the row and the lines live in the database.
+pub async fn job_log(
+    State(st): State<AppState>,
+    AxPath(id): AxPath<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let id2 = id.clone();
+    let (saved, lines) = st
+        .db
+        .call(move |c| Ok((db::job_get(c, &id2)?, db::job_log_list(c, &id2)?)))
+        .await?;
+    let live = st.jobs.map.read().await.get(&id).cloned();
+    let Some(job) = live.or(saved) else {
+        return Err(ApiError::NotFound);
+    };
+    Ok(Json(serde_json::json!({ "job": job, "lines": lines })))
+}
+
 pub async fn cancel_job(
     State(st): State<AppState>,
     AxPath(id): AxPath<String>,
@@ -1334,6 +1724,17 @@ pub async fn cancel_job(
     } else {
         false
     };
+    let was_live = st
+        .jobs
+        .map
+        .read()
+        .await
+        .get(&id)
+        .map(|j| db::is_unfinished(&j.status))
+        .unwrap_or(false);
+    if was_live {
+        st.jobs.log(&id, "warn", "cancelled by the user").await;
+    }
     st.jobs
         .set(&id, |j| {
             if j.status == "running" || j.status == "queued" {
@@ -1411,11 +1812,14 @@ pub struct RepairRequest {
 /// be trusted about the result before it is seen.
 async fn run_repair(st: AppState, id: String, req: RepairRequest) {
     let jobs = st.jobs.clone();
+    let known = vec![req.source.clone()];
     let fail = |msg: String| {
         let jobs = jobs.clone();
         let id = id.clone();
+        let known = known.clone();
         async move {
             tracing::warn!("repair {id} failed: {msg}");
+            jobs.log(&id, "error", format!("failed: {}", scrub(&msg, &known))).await;
             jobs.set(&id, |j| {
                 j.status = "failed".into();
                 j.message = msg;
@@ -1456,6 +1860,16 @@ async fn run_repair(st: AppState, id: String, req: RepairRequest) {
         j.message = format!("rebuilding audio at {kbps}k · video copied");
     })
     .await;
+    jobs.log(
+        &id,
+        "info",
+        format!(
+            "audio repair: rebuilding {} audio track(s) at {kbps}k over {:.1}s, video copied",
+            probe.audio.len(),
+            probe.duration
+        ),
+    )
+    .await;
 
     let part = target.with_extension(format!("{ext}.part"));
     let mut args: Vec<String> = vec![
@@ -1487,6 +1901,11 @@ async fn run_repair(st: AppState, id: String, req: RepairRequest) {
         Err(e) => {
             let _ = tokio::fs::remove_file(&part).await;
             let cancelled = e.contains("cancelled");
+            if cancelled {
+                jobs.log(&id, "warn", "cancelled").await;
+            } else {
+                jobs.log(&id, "error", format!("failed: {}", scrub(&e, &known))).await;
+            }
             jobs.set(&id, |j| {
                 j.status = if cancelled { "cancelled".into() } else { "failed".into() };
                 j.message = e;
@@ -1516,6 +1935,27 @@ async fn run_repair(st: AppState, id: String, req: RepairRequest) {
                 if ok { "ok" } else { "FAILED" },
                 if fixed { "clean" } else { "STILL IRREGULAR" }
             );
+            jobs.log(
+                &id,
+                if ok { "info" } else { "error" },
+                format!("verification: {}", if ok { format!("ok, output is {detail}") } else { detail.clone() }),
+            )
+            .await;
+            jobs.log(
+                &id,
+                if ok && fixed { "info" } else { "warn" },
+                format!(
+                    "audio timeline after repair: {}",
+                    if fixed { "clean" } else { "still irregular" }
+                ),
+            )
+            .await;
+            jobs.log(
+                &id,
+                if ok { "info" } else { "error" },
+                if ok { "done: repaired copy written" } else { "failed: the repaired copy did not pass verification" },
+            )
+            .await;
             jobs.set(&id, |j| {
                 j.status = if ok { "done".into() } else { "failed".into() };
                 j.progress = 1.0;
@@ -1577,25 +2017,11 @@ pub async fn start_repair(
     }
 
     let (id, seq) = next_job();
-    st.jobs.map.write().await.insert(
-        id.clone(),
-        Job {
-            id: id.clone(),
-            source: req.source.clone(),
-            mode: "repair".into(),
-            status: "queued".into(),
-            progress: 0.0,
-            message: "queued".into(),
-            outputs: vec![],
-            started_at: now(),
-            finished_at: 0,
-            total_seconds: 0.0,
-            snapped: vec![],
-            verified: false,
-            seq,
-        },
-    );
-    tracing::info!("repair {id} queued: {}", req.source);
+    let job = Job::new(id.clone(), seq, req.source.clone(), "repair".into());
+    st.jobs.map.write().await.insert(id.clone(), job.clone());
+    st.jobs.persist(job).await;
+    st.jobs.log(&id, "info", "queued: audio repair").await;
+    tracing::info!("repair {id} queued");
 
     let st2 = st.clone();
     let id2 = id.clone();
@@ -1610,6 +2036,7 @@ pub async fn start_repair(
         let id3 = id2.clone();
         if tokio::spawn(async move { run_repair(st3, id3, req).await }).await.is_err() {
             tracing::error!("repair {id2} panicked; releasing its slot");
+            st2.jobs.log(&id2, "error", "failed: the repair task crashed").await;
             st2.jobs
                 .set(&id2, |j| {
                     j.status = "failed".into();
@@ -1622,4 +2049,132 @@ pub async fn start_repair(
     });
 
     Ok(Json(serde_json::json!({ "id": id })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fresh_jobs() -> Jobs {
+        let db = Db::open(&std::env::temp_dir().join(format!(
+            "veditor-test-jobs-{}-{}.db",
+            std::process::id(),
+            next_job().1
+        )))
+        .unwrap();
+        Jobs::new(db)
+    }
+
+    #[test]
+    fn scrub_removes_known_paths_file_names_and_stray_paths() {
+        let known = vec![
+            "/mnt/media/Holiday 2025/clip one.mp4".to_string(),
+            "concat:/mnt/out/.s/p0000.ts|/mnt/out/.s/p0001.ts".to_string(),
+        ];
+        let l = scrub("Input #0, mov,mp4, from '/mnt/media/Holiday 2025/clip one.mp4':", &known);
+        assert!(!l.contains("Holiday") && !l.contains("clip") && !l.contains("/mnt"), "{l}");
+        let l = scrub("Opening 'p0000.ts' for reading", &known);
+        assert!(!l.contains("p0000"), "{l}");
+        let l = scrub("/some/other/place/secret.mkv: Invalid data found", &known);
+        assert!(!l.contains("secret") && l.contains("Invalid data found"), "{l}");
+        let l = scrub("C:\\Users\\me\\v.mp4: error", &known);
+        assert!(!l.contains("v.mp4"), "{l}");
+        // The folder was replaced, the name after it must go too.
+        let known = vec!["/mnt/out".to_string()];
+        let l = scrub("/mnt/out/x_cut.mp4 already exists", &known);
+        assert!(!l.contains("x_cut") && l.contains("already exists"), "{l}");
+    }
+
+    #[test]
+    fn scrub_leaves_ffmpegs_own_slashes_alone() {
+        let l = "Stream #0:1: Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 128 kb/s";
+        assert_eq!(scrub(l, &[]), l);
+        assert_eq!(scrub("Conversion failed!", &[]), "Conversion failed!");
+    }
+
+    #[test]
+    fn a_job_row_is_only_rewritten_when_something_worth_saving_changed() {
+        let mut j = Job::new_for_test("a", "running");
+        let k = persist_key(&j);
+        j.progress = 0.5;
+        j.message = "waiting - 2 ahead".into();
+        assert_eq!(persist_key(&j), k, "progress and chatter must not cost a write");
+        j.status = "done".into();
+        assert_ne!(persist_key(&j), k);
+        let done = persist_key(&j);
+        j.message = "2 file(s) written".into();
+        assert_ne!(persist_key(&j), done, "the outcome message is saved once the job ends");
+    }
+
+    /// The bug that started this: a failed ffmpeg shows only `Conversion
+    /// failed!`. Here a stand-in ffmpeg dies with a real-looking error, and the
+    /// job log must carry it - minus the paths.
+    #[tokio::test]
+    async fn failed_ffmpeg_puts_its_real_error_in_the_job_log_without_paths() {
+        let dir = std::env::temp_dir().join(format!("veditor-test-fakebin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("ffmpeg");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\n\
+             echo \"[mpegts @ 0x1] Packet corrupt in /mnt/secret share/film.mp4\" >&2\n\
+             echo \"[vost#0:0 @ 0x2] Error submitting a packet to the muxer: Invalid argument\" >&2\n\
+             echo \"Conversion failed!\" >&2\n\
+             exit 1\n",
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let old = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{old}", dir.display()));
+
+        let jobs = fresh_jobs();
+        let job = Job::new_for_test("f-1", "running");
+        jobs.map.write().await.insert("f-1".into(), job.clone());
+        jobs.persist(job).await;
+
+        let args: Vec<String> = ["-i", "/mnt/secret share/film.mp4", "/mnt/out/film_cut.mp4.part"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let r = run_ffmpeg(&jobs, "f-1", args, 0.0, 1.0, 10.0).await;
+        std::env::set_var("PATH", old);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(r.unwrap_err(), "Conversion failed!");
+        let lines = jobs.db.call(|c| db::job_log_list(c, "f-1")).await.unwrap();
+        let text: Vec<&str> = lines.iter().map(|l| l.msg.as_str()).collect();
+        assert!(text.iter().any(|l| l.contains("Error submitting a packet to the muxer: Invalid argument")), "{text:?}");
+        assert!(text.iter().any(|l| l.contains("Conversion failed!")));
+        assert!(lines.iter().all(|l| l.level == "error"));
+        let all = text.join("\n");
+        assert!(!all.contains("secret") && !all.contains("film") && !all.contains("/mnt"), "{all}");
+        // The partial output was recorded in the row, ready for recovery.
+        let row = jobs.db.call(|c| db::job_get(c, "f-1")).await.unwrap().unwrap();
+        assert_eq!(row.parts, ["/mnt/out/film_cut.mp4.part"]);
+    }
+
+    #[tokio::test]
+    async fn ending_a_job_saves_it_and_forgets_its_open_part_files() {
+        let jobs = fresh_jobs();
+        let job = Job::new_for_test("e-1", "running");
+        jobs.map.write().await.insert("e-1".into(), job.clone());
+        jobs.persist(job).await;
+        jobs.note_part("e-1", "/o/x.mp4.part".into()).await;
+        let row = jobs.db.call(|c| db::job_get(c, "e-1")).await.unwrap().unwrap();
+        assert_eq!(row.parts.len(), 1);
+        jobs.set("e-1", |j| {
+            j.status = "failed".into();
+            j.message = "boom".into();
+            j.finished_at = now();
+        })
+        .await;
+        let row = jobs.db.call(|c| db::job_get(c, "e-1")).await.unwrap().unwrap();
+        assert_eq!(row.status, "failed");
+        assert_eq!(row.message, "boom");
+        assert!(row.parts.is_empty());
+    }
 }
