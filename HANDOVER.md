@@ -30,6 +30,7 @@ back to the share.
 | Batch convert | tick saved cut lists (or *Select ready*), convert them as one queue - same export path, one shared set of settings; editing carries on meanwhile |
 | Batch remux | whole-file container conversion with poster thumbnails |
 | Keyboard | the entire flow; press `?` or `F1` in the app |
+| Job history and logs | every export and repair keeps a log (steps, ffmpeg's real error, the output check, the outcome), saved in SQLite; the *Jobs* page shows all of it, the phone shows it read-only |
 | Phone UI | a separate front end on its own port — §6 |
 
 **Primary target is MP4 / H.264 / AAC**, which is the best-supported path throughout.
@@ -91,7 +92,7 @@ api/          Rust + Axum
   main.rs     settings, SMB mounting, browse/resolve/stream, logs, path handling
   media.rs    probe, keyframe index, sprites, poster, waveform  (all cached)
   edit.rs     saved cut lists
-  db.rs       the SQLite store they live in
+  db.rs       the SQLite store they live in: cut lists, job history, job logs
   export.rs   the export engine, including smart-cut
 ui/           React 19 + Vite + Tailwind — TWO front ends, one bundle
   index.html  → src/main.tsx → App.tsx          the desktop editor
@@ -99,8 +100,10 @@ ui/           React 19 + Vite + Tailwind — TWO front ends, one bundle
   App.tsx     shell, both players, keyboard, session persistence
   Timeline.tsx / SegmentList.tsx / segments.ts   the edit model and its views
   ExportPanel.tsx / Batch.tsx / Settings.tsx / Logs.tsx / FolderPicker.tsx
-  phone/      PhoneApp.tsx, ScrubPad.tsx, TimeWheel.tsx
+  Jobs.tsx    the Jobs page: full history and each job's log
+  phone/      PhoneApp.tsx, JobsSheet.tsx, ScrubPad.tsx, TimeWheel.tsx
   lib/shared.ts   types and formatters BOTH front ends import
+  lib/useJobs.ts  the ONE poller of /api/jobs (store logic in jobStore.ts)
   entrypoint.sh   renders the nginx config at start: ports, TLS, auth, no-cache on the HTML pages
 spike/        the experiments that settled the smart-cut design
 ```
@@ -116,7 +119,7 @@ on purpose — see §6.
 |---|---|---|
 | Settings, SMB credentials | `./config/settings.json` (0600) | yes |
 | Analysis cache | `./cache/<hash>/` | yes, and regenerable |
-| Saved cut lists | `./config/edits.db` (SQLite) | yes |
+| Saved cut lists, job history, job logs | `./config/edits.db` (SQLite) | yes |
 | Exports | wherever you point them | yes |
 
 Cache keys are `path + size + mtime`, so a changed file is re-analysed automatically and
@@ -197,8 +200,22 @@ keep/drop and Fix audio all work; Convert (desktop) and Export (phone) stay disa
 with a banner naming the job. An export carries its own copy of the cut list from the
 moment it is queued, so editing one that is waiting cannot change its output -
 measured. The price is speed: loading a clip builds a keyframe index over the share
-the job is reading. Both poll `/api/jobs` even when they started nothing, since a job
-launched from any device has to disable the others' Convert.
+the job is reading. Both read the queue even when they started nothing, since a job
+launched from any device has to disable the others' Convert - through one shared poller
+(`lib/useJobs`), not a timer per component.
+
+**Every job keeps a log, in SQLite** (2026-12-05). What happened to one job used to be
+spread over six places and partly thrown away - ffmpeg's stderr tail was kept and only
+its last line shown, which is why a failed frame-exact export said nothing but
+`Conversion failed!`. Now each job writes queued / admitted / each step / the stderr tail
+on failure / the output check / the outcome to `job_log`, and its row to `jobs`
+(schema v2). History is bounded (500 finished jobs, 90 days, 500 lines a job).
+`GET /api/jobs/:id/log` serves it; `GET /api/jobs` keeps its shape, and `?history=N`
+reads the saved history. **Log lines carry no file names or paths** - `export::scrub`
+enforces it on anything that came from ffmpeg. A job that was queued or running when
+the process stopped is marked `interrupted` at the next start, and the `.part` file
+*recorded in its own row* is deleted - never "any `.part` in the folder". Nothing is
+resumed.
 
 **Analysis is capped too, not just exports.** The keyframe index, sprite sheets, the
 waveform and the deep check all read a file end to end, and they were completely
@@ -271,6 +288,9 @@ Nothing here breaks MP4 trimming; they are the honest edges.
 - **HEVC and AC3 may not preview in the browser.** Export is unaffected; the media panel
   says which is which.
 - **Single-user assumptions.** No accounts, no per-user state, one job queue.
+- **An interrupted job is not resumed**, and its smart-cut scratch folder
+  (`.<stem>.smartcut`) and `.concat.txt` / `.join.txt` lists are not cleaned up - only
+  the recorded `.part` is.
 - **Not tested on very long files** beyond ~2.5 hours, or on 8-bit-plus-HDR sources.
 
 ---
@@ -332,8 +352,9 @@ floor, because setting frame 7 puts the video at 0.23333 which it reports back a
 
 While an export is running only **Export** waits; cut, uncut, undo/redo, keep/drop and
 loading another clip all work (they were held until 2026-12-04 - see §4). The job list
-is polled even when this phone started nothing, because the queue is shared - an
-export launched from the desktop has to disable the phone's Export too.
+is read even when this phone started nothing, because the queue is shared - an
+export launched from the desktop has to disable the phone's Export too. A read-only
+*Jobs* sheet shows each job's log.
 
 Everything tappable is at least 44px, nothing depends on hover, and the layout is
 `100dvh` rather than `100vh` so the mobile URL bar does not crop it.
@@ -349,7 +370,7 @@ started on the desktop continues on the phone and back.
   covering ±30s around the playhead is the obvious next step.
 - **No Screen Wake Lock during export**, so a phone can sleep mid-job.
 - **No PWA manifest**, so it does not install to the home screen.
-- **Settings, Logs and Batch are desktop-only.** The phone reads the export folder but
+- **Settings, the app Log and Batch are desktop-only** (job logs are on the phone, read-only). The phone reads the export folder but
   cannot set it; shares are configured on the desktop.
 
 ---
@@ -418,7 +439,8 @@ of taste rather than correctness.
 docker compose -f docker-compose.dev.yml up      # UI on 5273, API on 8180
 ```
 
-Source is bind-mounted; no toolchain on the host. Two environment quirks on Windows
+Source is bind-mounted; no toolchain on the host. Unit tests: `cd api && cargo test`
+(needs a C compiler, for bundled SQLite) and `cd ui && npm test`. Two environment quirks on Windows
 hosts: Vite's module cache lives in the `node_modules` volume and survives restarts, and
 bind mounts do not deliver inotify events. If the UI looks stale after an edit:
 

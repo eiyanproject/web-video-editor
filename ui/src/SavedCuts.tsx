@@ -3,6 +3,7 @@ import Icon from './Icon'
 import FolderPicker from './FolderPicker'
 import { CONTAINERS, MODES, type ExportMode, type Job } from './ExportPanel'
 import { fmtDate } from './lib/shared'
+import { useJobs } from './lib/useJobs'
 
 // The cut-list library. One row per saved edit, which since 2026-11-24 means
 // one row in `config/edits.db` rather than one file on the share.
@@ -123,8 +124,11 @@ const len = (t: number) => {
 export default function SavedCuts({
   onClose,
   onOpen,
+  onOpenJobs,
 }: {
   onClose: () => void
+  /** Open the Jobs page, on one job when given. */
+  onOpenJobs?: (id?: string) => void
   /** Load this film into the editor. The editor fetches its cuts itself, the
    *  same way it does for any clip, so this hands over a path and nothing
    *  else. */
@@ -159,7 +163,7 @@ export default function SavedCuts({
   const [outputDir, setOutputDir] = useState('')
   const [showPicker, setShowPicker] = useState(false)
   const [batch, setBatch] = useState<BatchItem[]>(loadBatch)
-  const [jobs, setJobs] = useState<Job[]>([])
+  const { jobs, loaded: jobsLoaded, refresh: refreshJobs } = useJobs()
 
   const load = async () => {
     setLoading(true)
@@ -296,15 +300,8 @@ export default function SavedCuts({
 
   useEffect(() => { localStorage.setItem(BATCH_KEY, JSON.stringify(batch)) }, [batch])
 
-  // Until the first answer arrives every remembered job would read as "gone".
-  const [jobsLoaded, setJobsLoaded] = useState(false)
-  const refreshJobs = async () => {
-    try {
-      setJobs(await (await fetch('/api/jobs')).json())
-      setJobsLoaded(true)
-    } catch { /* transient */ }
-  }
-  useEffect(() => { refreshJobs() }, [])
+  // `jobsLoaded` stays false until the first answer arrives: until then every
+  // remembered job would read as "gone".
 
   const jobById = useMemo(() => new Map(jobs.map((j) => [j.id, j])), [jobs])
 
@@ -325,7 +322,6 @@ export default function SavedCuts({
   const states = batch.map((it) => stateOf(it, jobById))
   const waiting = batch.filter((_, i) => states[i] === 'waiting')
   const current = batch.find((_, i) => states[i] === 'converting')
-  const batchLive = !!waiting.length || !!current
   // The newest batch entry for each cut list, for the badge on its row.
   const latest = useMemo(() => {
     const m = new Map<string, number>()
@@ -349,13 +345,6 @@ export default function SavedCuts({
   // Replaces the selection rather than adding to it: "only the ready ones"
   // is the point, so nothing ticked earlier may ride along unseen.
   const selectReady = () => setPicked(new Set(ready.map((r) => r.title)))
-
-  // Poll fast while the batch has work left, not at all once it is finished.
-  useEffect(() => {
-    if (!batchLive) return
-    const id = setInterval(refreshJobs, 1000)
-    return () => clearInterval(id)
-  }, [batchLive])
 
   /** Queue every ticked cut list as its own export. They all go to the server
    *  at once and it runs them one after another; nothing here drives the
@@ -570,6 +559,10 @@ export default function SavedCuts({
         <button onClick={load} className={btn} title="Re-read the list and re-check which films are still there">
           <Icon name="refresh" />
         </button>
+        {onOpenJobs && (
+          <button onClick={() => onOpenJobs()} title="Every job and its log"
+            className="rounded px-2 py-1 text-white/45 hover:bg-white/10 hover:text-white/75">all jobs →</button>
+        )}
         <button onClick={onClose} className="rounded bg-white/10 px-3 py-1 hover:bg-white/20">← Back</button>
       </div>
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
+import { useJobs } from './lib/useJobs'
 import Icon from './Icon'
-import { activeJob } from './lib/shared'
 
 /**
  * Jobs and log, in the space under the timeline.
@@ -16,35 +16,21 @@ import { activeJob } from './lib/shared'
  * exactly when you are watching this panel.
  */
 
-type Job = {
-  id: string
-  source: string
-  mode: string
-  status: string
-  progress: number
-  message: string
-  outputs: string[]
-}
-
 type LogRow = { ts: number; level: string; target: string; message: string }
 
 /** Never the path. A job row is about the clip, and the folder it came from is
  *  noise at this width. */
 const baseName = (p: string) => p.split(/[\\/]/).pop() || p
 
-export default function Activity() {
+export default function Activity({ onOpenJobs }: { onOpenJobs?: (id?: string) => void }) {
   const [tab, setTab] = useState<'jobs' | 'log'>('jobs')
-  const [jobs, setJobs] = useState<Job[]>([])
+  const { jobs, active } = useJobs()
   const [log, setLog] = useState<LogRow[]>([])
 
-  const active = activeJob(jobs)
-
-  // Fast while something is running, lazy otherwise - the same cadence the rest
-  // of the app polls at, so a busy box is not being asked twice a second by
-  // three different panels.
+  // Jobs come from the one shared poller. The server log is this panel's own
+  // request: fast while something is running, lazy otherwise.
   useEffect(() => {
     const poll = () => {
-      fetch('/api/jobs').then((r) => r.json()).then(setJobs).catch(() => {})
       fetch('/api/logs?level=INFO').then((r) => r.json())
         .then((d) => setLog((d.entries ?? []).slice(-40))).catch(() => {})
     }
@@ -58,6 +44,7 @@ export default function Activity() {
       : status === 'queued' ? 'bg-white/30'
       : status === 'done' ? 'bg-emerald-400'
       : status === 'failed' ? 'bg-red-400'
+      : status === 'interrupted' ? 'bg-amber-400'
       : 'bg-white/20'
 
   return (
@@ -80,6 +67,13 @@ export default function Activity() {
           </span>
         )}
         <div className="flex-1" />
+        {onOpenJobs && (
+          <button onClick={() => onOpenJobs(active?.id)}
+            title="Every job and its log"
+            className="rounded px-2 py-1 text-[11px] text-white/40 hover:bg-white/10 hover:text-white/70">
+            all jobs →
+          </button>
+        )}
         {active && (
           <button
             onClick={() => fetch(`/api/jobs/${active.id}/cancel`, { method: 'POST' })}
@@ -96,7 +90,9 @@ export default function Activity() {
             <div className="px-1 py-3 text-white/25">No exports yet.</div>
           ) : (
             jobs.slice(0, 30).map((j) => (
-              <div key={j.id} className="flex items-center gap-2 rounded px-1 py-1 hover:bg-white/[0.05]">
+              <div key={j.id} onClick={() => onOpenJobs?.(j.id)}
+                title={onOpenJobs ? "Open this job's log" : undefined}
+                className={`flex items-center gap-2 rounded px-1 py-1 hover:bg-white/[0.05] ${onOpenJobs ? 'cursor-pointer' : ''}`}>
                 <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot(j.status)}`} />
                 <span className="min-w-0 flex-1 truncate text-white/70">{baseName(j.source)}</span>
                 <span className="shrink-0 text-white/30">{j.mode.replace('_', ' ')}</span>
