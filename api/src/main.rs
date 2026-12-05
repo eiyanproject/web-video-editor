@@ -1647,7 +1647,7 @@ async fn main() -> anyhow::Result<()> {
 
     for r in &settings.roots {
         let state = if PathBuf::from(&r.path).is_dir() { "ok" } else { "MISSING" };
-        tracing::info!(name = %r.name, path = %r.path, writable = r.writable, %state, "root");
+        tracing::info!(name = %r.name, writable = r.writable, %state, "root");
     }
 
     // Cut lists. Opened before the router exists, because an app that cannot
