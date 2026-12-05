@@ -1281,6 +1281,10 @@ struct LogQuery {
     level: String,
     #[serde(default)]
     contains: String,
+    /// Only lines that mention this job id: the app-wide log, narrowed to one
+    /// job. The id is the one thing every job line already carries.
+    #[serde(default)]
+    job: String,
 }
 
 /// Liveness. No dependency checks, never authenticated - if the process can
@@ -1587,6 +1591,7 @@ async fn clear_telemetry(State(st): State<AppState>) -> Json<serde_json::Value> 
 async fn get_logs(State(st): State<AppState>, Query(q): Query<LogQuery>) -> Json<serde_json::Value> {
     let want = q.level.trim().to_uppercase();
     let needle = q.contains.trim().to_lowercase();
+    let job = q.job.trim().to_string();
     let rank = |l: &str| match l {
         "ERROR" => 4,
         "WARN" => 3,
@@ -1602,6 +1607,7 @@ async fn get_logs(State(st): State<AppState>, Query(q): Query<LogQuery>) -> Json
         .into_iter()
         .filter(|e| rank(&e.level) >= min)
         .filter(|e| needle.is_empty() || e.message.to_lowercase().contains(&needle))
+        .filter(|e| job.is_empty() || e.message.contains(&job))
         .collect();
 
     Json(serde_json::json!({ "entries": entries, "capacity": LOG_CAPACITY }))
@@ -1665,13 +1671,17 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
+    // A job the last process left unfinished is over; say so and clean up
+    // after it before anything new can start.
+    export::recover_interrupted(&database).await;
+
     let state = AppState {
         settings: Arc::new(RwLock::new(settings)),
         config_path,
         logs,
         status: Arc::new(RwLock::new(std::collections::HashMap::new())),
         sprite_jobs: Arc::new(RwLock::new(std::collections::HashSet::new())),
-        jobs: export::Jobs::default(),
+        jobs: export::Jobs::new(database.clone()),
         db: database,
         repairs: Arc::new(RwLock::new(std::collections::HashSet::new())),
         limits: Limits::default(),
@@ -1761,6 +1771,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/jobs", get(export::list_jobs))
         .route("/api/jobs/clear", post(export::clear_jobs))
         .route("/api/jobs/:id/cancel", post(export::cancel_job))
+        .route("/api/jobs/:id/log", get(export::job_log))
         .route("/api/smb/mount", post(smb_mount))
         .route("/api/smb/mount-all", post(smb_mount_all))
         .route("/api/smb/unmount", post(smb_unmount))

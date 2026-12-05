@@ -68,6 +68,9 @@ edit started on the desktop continues on the phone.
   download the database as a backup, clear out the ones whose film is gone - or tick
   several (or just the ones ready) and **convert them all as one queue**, one after
   another, while you keep editing.
+- **A log for every job**, kept across restarts: each step, ffmpeg's actual error if it
+  fails, the output check and the outcome - on the Jobs page, and read-only on the phone.
+  A job cut off by a restart shows as `interrupted`, and its half-written file is removed.
 - **Aspect ratio is preserved everywhere**, including non-square pixels and portrait
   phone footage - in both players, in thumbnails, and through a rebuilt fragment.
 - **The whole flow works from the keyboard.** Press `?` in the app.
@@ -232,7 +235,7 @@ GET  /api/settings               config; passwords never returned
 PUT  /api/settings
 POST /api/smb/mount|unmount|mount-all|test
 POST /api/check-path             validate an export destination
-GET  /api/logs                   in-memory ring buffer
+GET  /api/logs                   in-memory ring buffer (?job=<id> narrows to one job)
 POST /api/logs/clear
 
 GET  /api/probe?path=&refresh=   codec/format facts + integrity verdict (cached)
@@ -249,7 +252,8 @@ GET  /api/edit?path=             saved cut list for a clip
 POST /api/edit                   save one (write-then-rename)
 GET  /api/edits                  every saved cut list
 POST /api/export                 start an export job
-GET  /api/jobs                   job list with live progress
+GET  /api/jobs                   job list with live progress (?history=N adds saved history)
+GET  /api/jobs/:id/log           one job's log: steps, ffmpeg's error, the outcome
 POST /api/jobs/:id/cancel
 ```
 

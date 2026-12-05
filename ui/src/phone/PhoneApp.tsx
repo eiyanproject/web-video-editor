@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  type Entry, fmtSize, fmtDate, fmtTimecode, displayAspect, activeJob as pickActiveJob,
+  type Entry, fmtSize, fmtDate, fmtTimecode, displayAspect,
 } from '../lib/shared'
+import { useJobs } from '../lib/useJobs'
+import JobsSheet from './JobsSheet'
 // The real probe shape, not a second copy of it - the API grows fields and a
 // duplicate here would quietly go stale.
 import type { Probe } from '../MediaInfo'
@@ -25,11 +27,6 @@ import TimeWheel from './TimeWheel'
  */
 
 const LAST_DIR = 'veditor.phone.lastDir'
-
-type Job = {
-  id: string; status: string; progress: number; message: string
-  outputs: string[]
-}
 
 /** 44px minimum, because that is the smallest thing a thumb hits reliably. */
 const Tap = ({
@@ -77,7 +74,12 @@ export default function PhoneApp() {
   // ---- export
   const [outputDir, setOutputDir] = useState('')
   const [mode, setMode] = useState<'merge' | 'separate' | 'separate_merge'>('merge')
-  const [jobs, setJobs] = useState<Job[]>([])
+  // The one shared poller (`lib/useJobs`). Read even when this phone started
+  // nothing, because the queue is shared: an export launched from the desktop
+  // has to show here too, and keep this phone's Export button from queueing
+  // behind it.
+  const { jobs, active: activeJob, refresh: refreshJobs } = useJobs()
+  const [showJobs, setShowJobs] = useState(false)
   const [exporting, setExporting] = useState(false)
 
   const fps = loadedProbe?.fps || 25
@@ -184,19 +186,6 @@ export default function PhoneApp() {
     return () => clearTimeout(t)
   }, [segs, loaded?.abs])
 
-  const activeJob = pickActiveJob(jobs)
-
-  // Polled even when this phone started nothing, because the job queue is
-  // shared: an export launched from the desktop has to show here too, and keep
-  // this phone's Export button from queueing behind it. Fast while something
-  // runs, lazy otherwise.
-  useEffect(() => {
-    const poll = () => fetch('/api/jobs').then((r) => r.json()).then(setJobs).catch(() => {})
-    poll()
-    const id = setInterval(poll, activeJob ? 1000 : 8000)
-    return () => clearInterval(id)
-  }, [!!activeJob])
-
   // Only the Export button waits for a running job. Loading, cutting and
   // keep/drop used to be held too, and were unlocked on 2026-12-04 at the
   // user's request: a queued export carries its own copy of the cut list, so
@@ -257,7 +246,7 @@ export default function PhoneApp() {
       const d = await r.json()
       if (!r.ok) throw new Error(d.error)
       say('Export started')
-      setJobs(await (await fetch('/api/jobs')).json())
+      await refreshJobs()
     } catch (e: any) {
       say(String(e.message ?? e))
     } finally { setExporting(false) }
@@ -279,8 +268,10 @@ export default function PhoneApp() {
         <span className="text-sm font-semibold">Video Editor</span>
         <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-white/40">touch</span>
         <div className="flex-1" />
+        <Tap onClick={() => setShowJobs(true)}><Icon name="list" size={16} /> Jobs</Tap>
         <Tap onClick={() => setSheet(true)} tone="accent"><Icon name="folder" size={16} /> Files</Tap>
       </header>
+      {showJobs && <JobsSheet onClose={() => setShowJobs(false)} say={say} />}
 
       {/* One column on a phone. From 768px - every tablet in portrait, and a
           phone in landscape - the player and the editor sit side by side

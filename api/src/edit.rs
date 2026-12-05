@@ -442,6 +442,17 @@ fn validate(edit: &SavedEdit) -> Result<(), String> {
     Ok(())
 }
 
+/// The items of an import in the order they are applied: `saved_at` ascending,
+/// each with its position in the file (so "item 3" still means the third one in
+/// the file). The sort is stable, and a missing or zero `saved_at` counts as the
+/// oldest - it is about to be stamped with the time of the import, which says
+/// nothing about when it was made, so it must not beat a dated one.
+fn by_saved_at(items: &[serde_json::Value]) -> Vec<(usize, &serde_json::Value)> {
+    let mut v: Vec<_> = items.iter().enumerate().collect();
+    v.sort_by_key(|(_, it)| it.get("saved_at").and_then(|t| t.as_u64()).unwrap_or(0));
+    v
+}
+
 /// Reads cut lists back in from a bundle, a bare array of them, or a single
 /// one - which is the shape the old per-file `.wve.json` cut lists had, so a
 /// folder of those can be dropped straight in.
@@ -477,7 +488,9 @@ pub async fn import_edits(
     let mut rejected: Vec<Rejected> = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
-    for (i, item) in items.iter().enumerate() {
+    // Oldest first, so where a file holds two cut lists for one title the newest
+    // is written last and wins. File order decides nothing.
+    for (i, item) in by_saved_at(&items) {
         // Named by its film, because that is what you recognise in a list of
         // rejections. Falls back to the position in the file, since a cut list
         // with no source is one of the things that gets rejected.
@@ -676,4 +689,78 @@ fn chrono_ish_date(ts: u64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn item(source: &str, saved_at: u64, end: f64) -> serde_json::Value {
+        json!({
+            "source": source,
+            "saved_at": saved_at,
+            "segments": [{"start": 0.0, "end": end, "keep": true}],
+        })
+    }
+
+    fn temp_db(name: &str) -> (crate::db::Db, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("veditor-edit-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        (crate::db::Db::open(&dir.join("edits.db")).unwrap(), dir)
+    }
+
+    /// Applies items the way `import_edits` does: sorted, then upserted.
+    async fn apply(db: &crate::db::Db, items: &[serde_json::Value]) {
+        for (_, it) in by_saved_at(items) {
+            let e: SavedEdit = serde_json::from_value(it.clone()).unwrap();
+            let t = title_key(Path::new(&e.source));
+            db.call(move |c| upsert(c, &t, &e)).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn newest_is_applied_last_in_either_file_order() {
+        let old = item("/a/film.mp4", 100, 10.0);
+        let new = item("/b/film.mp4", 200, 20.0);
+        for (name, items) in [
+            ("oldfirst", vec![old.clone(), new.clone()]),
+            ("newfirst", vec![new.clone(), old.clone()]),
+        ] {
+            let (db, dir) = temp_db(name);
+            apply(&db, &items).await;
+            let row = db
+                .call(|c| get_by_title(c, &title_key(Path::new("/a/film.mp4"))))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.saved_at, 200, "{name}");
+            assert_eq!(row.segments[0].end, 20.0, "{name}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn order_is_by_saved_at_with_file_position_kept() {
+        let items = vec![item("/x/a.mp4", 300, 1.0), item("/x/b.mp4", 100, 1.0), item("/x/c.mp4", 200, 1.0)];
+        let order: Vec<(usize, u64)> = by_saved_at(&items)
+            .into_iter()
+            .map(|(i, v)| (i, v["saved_at"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(order, vec![(1, 100), (2, 200), (0, 300)]);
+    }
+
+    #[test]
+    fn undated_items_sort_oldest_and_ties_keep_file_order() {
+        let mut undated = item("/x/a.mp4", 0, 1.0);
+        undated.as_object_mut().unwrap().remove("saved_at");
+        let items = vec![item("/x/b.mp4", 50, 1.0), undated, item("/x/c.mp4", 50, 1.0), item("/x/d.mp4", 0, 1.0)];
+        let idx: Vec<usize> = by_saved_at(&items).into_iter().map(|(i, _)| i).collect();
+        assert_eq!(idx, vec![1, 3, 0, 2]);
+    }
+
+    #[test]
+    fn empty_import_is_fine() {
+        assert!(by_saved_at(&[]).is_empty());
+    }
 }

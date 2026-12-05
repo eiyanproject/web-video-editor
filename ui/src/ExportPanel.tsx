@@ -1,20 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import FolderPicker from './FolderPicker'
 import type { Segment } from './segments'
-import { activeJob } from './lib/shared'
+import type { Job } from './lib/shared'
+import { useJobs } from './lib/useJobs'
 
-export type Job = {
-  id: string
-  source: string
-  mode: string
-  status: string
-  progress: number
-  message: string
-  outputs: string[]
-  total_seconds: number
-  verified: boolean
-  snapped: { requested_start: number; requested_end: number; actual_start: number; actual_end: number }[]
-}
+export type { Job }
 
 // Exported so the Saved cuts tab's batch convert offers exactly these, and
 // the two ways of converting cannot drift apart.
@@ -42,7 +32,7 @@ const tc = (t: number) => {
 
 export default function ExportPanel({
   source, segs, outputDir, onSetOutputDir, onToast, canExact = true, reencodeSecs = 0,
-  mode, onSetMode, startRef,
+  mode, onSetMode, startRef, onOpenJobs,
 }: {
   source: string
   segs: Segment[]
@@ -59,33 +49,21 @@ export default function ExportPanel({
   onSetMode: (m: 'merge' | 'separate' | 'separate_merge') => void
   /// Lets Ctrl+Enter start the export from anywhere.
   startRef?: React.MutableRefObject<(() => void) | null>
+  /// Opens the Jobs page, on one job when given.
+  onOpenJobs?: (id?: string) => void
 }) {
   const setMode = onSetMode
   const [showPicker, setShowPicker] = useState(false)
   const [container, setContainer] = useState('')
   const [overwrite, setOverwrite] = useState(false)
   const [exact, setExact] = useState(true)
-  const [jobs, setJobs] = useState<Job[]>([])
+  const { jobs, active, refresh } = useJobs()
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [showJobs, setShowJobs] = useState(false)
 
   const kept = segs.filter((s) => s.keep)
   const keptSecs = kept.reduce((n, s) => n + (s.end - s.start), 0)
-
-  const active = activeJob(jobs)
-
-  const refresh = async () => {
-    try { setJobs(await (await fetch('/api/jobs')).json()) } catch { /* transient */ }
-  }
-  useEffect(() => { refresh() }, [])
-
-  // Poll only while something is actually running.
-  useEffect(() => {
-    if (!active) return
-    const id = setInterval(refresh, 1000)
-    return () => clearInterval(id)
-  }, [!!active])
 
   const start = async () => {
     setErr(null); setBusy(true)
@@ -214,18 +192,27 @@ export default function ExportPanel({
             <div key={j.id} className="flex items-center gap-2 py-0.5">
               <span className={
                 j.status === 'done' ? 'text-emerald-300' :
-                j.status === 'cancelled' ? 'text-white/40' : 'text-red-300'
+                j.status === 'cancelled' ? 'text-white/40' :
+                j.status === 'interrupted' ? 'text-amber-300' : 'text-red-300'
               }>
-                {j.status === 'done' ? (j.verified ? '✓' : '⚠') : j.status === 'cancelled' ? '–' : '✕'}
+                {j.status === 'done' ? (j.verified ? '✓' : '⚠') : j.status === 'cancelled' ? '–' : j.status === 'interrupted' ? '!' : '✕'}
               </span>
               <span className="min-w-0 flex-1 truncate text-white/50">
                 {j.outputs.length ? j.outputs.map((o) => o.split('/').pop()).join(', ') : j.source.split('/').pop()}
               </span>
               <span className="shrink-0 truncate text-white/30">{j.message}</span>
+              {onOpenJobs && (
+                <button onClick={() => onOpenJobs(j.id)} title="Open this job's log"
+                  className="shrink-0 rounded px-1 text-white/35 hover:bg-white/10 hover:text-white/70">log</button>
+              )}
             </div>
           ))}
           <button onClick={async () => { await fetch('/api/jobs/clear', { method: 'POST' }); refresh() }}
             className="mt-1 rounded px-1 text-white/25 hover:bg-white/10 hover:text-white/60">clear finished</button>
+          {onOpenJobs && (
+            <button onClick={() => onOpenJobs()}
+              className="mt-1 ml-2 rounded px-1 text-white/40 hover:bg-white/10 hover:text-white/70">all jobs and their logs →</button>
+          )}
         </div>
       )}
 

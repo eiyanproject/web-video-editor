@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { jobSourceName } from './lib/shared'
+import { useJobs } from './lib/useJobs'
 
 type LogEntry = { ts: number; level: string; target: string; message: string }
 
@@ -13,10 +15,16 @@ const LEVEL_STYLE: Record<string, string> = {
 const fmtTime = (ts: number) =>
   new Date(ts * 1000).toLocaleTimeString(undefined, { hour12: false })
 
-export default function Logs({ onClose }: { onClose: () => void }) {
+export default function Logs({ onClose, job: initialJob = '' }: {
+  onClose: () => void
+  /** Start narrowed to this job's id (from the Jobs page). */
+  job?: string
+}) {
+  const { jobs } = useJobs()
   const [entries, setEntries] = useState<LogEntry[]>([])
   const [level, setLevel] = useState('')
   const [contains, setContains] = useState('')
+  const [job, setJob] = useState(initialJob)
   const [live, setLive] = useState(true)
   const [msg, setMsg] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -25,11 +33,12 @@ export default function Logs({ onClose }: { onClose: () => void }) {
     const q = new URLSearchParams()
     if (level) q.set('level', level)
     if (contains) q.set('contains', contains)
+    if (job) q.set('job', job)
     const d = await (await fetch(`/api/logs?${q}`)).json()
     setEntries(d.entries)
   }
 
-  useEffect(() => { load() }, [level, contains])
+  useEffect(() => { load() }, [level, contains, job])
 
   // Polling rather than SSE: this is a diagnostic page someone has open for a
   // minute, not a hot path. A stream would be more plumbing for no real gain.
@@ -37,7 +46,7 @@ export default function Logs({ onClose }: { onClose: () => void }) {
     if (!live) return
     const t = setInterval(load, 2000)
     return () => clearInterval(t)
-  }, [live, level, contains])
+  }, [live, level, contains, job])
 
   useEffect(() => {
     if (live) bottomRef.current?.scrollIntoView({ block: 'end' })
@@ -81,6 +90,17 @@ export default function Logs({ onClose }: { onClose: () => void }) {
           <option value="ERROR">Errors only</option>
         </select>
 
+        {/* The app log is everything; a job's own story is on the Jobs page.
+            This narrows it to the lines that name one job. */}
+        <select value={job} onChange={(e) => setJob(e.target.value)} title="Only lines about one job"
+          className="max-w-[16rem] rounded bg-white/10 px-2 py-1">
+          <option value="">All jobs</option>
+          {job && !jobs.some((j) => j.id === job) && <option value={job}>{job}</option>}
+          {jobs.map((j) => (
+            <option key={j.id} value={j.id}>{j.id} · {jobSourceName(j)} · {j.status}</option>
+          ))}
+        </select>
+
         <input value={contains} onChange={(e) => setContains(e.target.value)}
           placeholder="Filter text…"
           className="w-48 rounded bg-white/10 px-2 py-1 outline-none placeholder:text-white/25" />
@@ -114,7 +134,7 @@ export default function Logs({ onClose }: { onClose: () => void }) {
         ))}
         {!entries.length && (
           <div className="p-6 text-center text-white/30">
-            Nothing logged yet{level || contains ? ' matching this filter' : ''}.
+            Nothing logged yet{level || contains || job ? ' matching this filter' : ''}.
             <div className="mt-1 text-xs text-white/20">
               Mount attempts, saves, path checks and errors all appear here.
             </div>
