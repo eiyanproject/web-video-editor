@@ -495,8 +495,8 @@ pub async fn get_probe(
         let _ = tokio::fs::write(&file, j).await;
     }
     tracing::info!(
-        "probed {} ({}x{} {} {:.3}fps)",
-        p.display(), probe.width, probe.height, probe.video_codec, probe.fps
+        "probed ({}x{} {} {:.3}fps)",
+        probe.width, probe.height, probe.video_codec, probe.fps
     );
     Ok(Json(probe))
 }
@@ -597,8 +597,8 @@ pub async fn get_keyframes(
         let _ = tokio::fs::write(&file, j).await;
     }
     tracing::info!(
-        "indexed {} keyframes in {} ({:.1}s average gap)",
-        kf.times.len(), p.display(), kf.avg_gap
+        "indexed {} keyframes ({:.1}s average gap)",
+        kf.times.len(), kf.avg_gap
     );
     Ok(Json(kf))
 }
@@ -696,21 +696,21 @@ async fn build_sprites(p: PathBuf, dir: PathBuf, probe: Probe) {
             index.done = true;
             write_index(&index);
             tracing::info!(
-                "built {} sprite sheet(s) for {} in {:.1}s (every {}s)",
-                n, p.display(), t0.elapsed().as_secs_f64(), interval
+                "built {} sprite sheet(s) in {:.1}s (every {}s)",
+                n, t0.elapsed().as_secs_f64(), interval
             );
         }
         Ok(o) => {
             index.error = String::from_utf8_lossy(&o.stderr).trim().to_string();
             index.done = true;
             write_index(&index);
-            tracing::warn!("sprite build failed for {}: {}", p.display(), index.error);
+            tracing::warn!("sprite build failed");
         }
         Err(e) => {
             index.error = format!("could not run ffmpeg: {e}");
             index.done = true;
             write_index(&index);
-            tracing::warn!("sprite build failed for {}: {}", p.display(), index.error);
+            tracing::warn!("sprite build failed");
         }
     }
 }
@@ -991,7 +991,7 @@ pub async fn get_waveform(
     if let Ok(j) = serde_json::to_string(&wf) {
         let _ = tokio::fs::write(&file, j).await;
     }
-    tracing::info!("waveform for {} in {:.1}s", p.display(), t0.elapsed().as_secs_f64());
+    tracing::info!("waveform built in {:.1}s", t0.elapsed().as_secs_f64());
     Ok(Json(wf))
 }
 
@@ -1069,8 +1069,7 @@ pub async fn deep_check(
 
     let ok = errors.is_empty();
     tracing::info!(
-        "deep check {}: {}",
-        p.display(),
+        "deep check: {}",
         if ok { "clean".to_string() } else { format!("{} problem(s)", errors.len()) }
     );
 

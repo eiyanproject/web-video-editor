@@ -195,8 +195,7 @@ pub async fn load_edit(
 
     if !same_path {
         tracing::info!(
-            "cuts for {} loaded by title, saved against {}",
-            src.display(), edit.source
+            "cuts loaded by title from a differently-pathed save"
         );
     }
     Ok(Json(Some(edit)))

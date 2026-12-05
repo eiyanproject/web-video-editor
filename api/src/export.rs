@@ -1053,7 +1053,8 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
         let id = id.clone();
         let known = known.clone();
         async move {
-            tracing::warn!("export {id} failed: {msg}");
+            // msg can carry paths; it goes to the job row and job log, not here.
+            tracing::warn!("export {id} failed");
             jobs.log(&id, "error", format!("failed: {}", scrub(&msg, &known))).await;
             jobs.set(&id, |j| {
                 j.status = "failed".into();
@@ -1787,10 +1788,10 @@ async fn drop_repair_for(st: &AppState, src: &Path) {
         }
     }
     match tokio::fs::remove_file(&target).await {
-        Ok(()) => tracing::info!("removed repaired preview copy {}", target.display()),
+        Ok(()) => tracing::info!("removed a repaired preview copy"),
         // Already gone, or the share went away. Either way the registry entry
         // is spent and there is nothing for the caller to do about it.
-        Err(e) => tracing::warn!("could not remove {}: {e}", target.display()),
+        Err(e) => tracing::warn!("could not remove a repaired preview copy (kind: {:?})", e.kind()),
     }
 }
 
@@ -1818,7 +1819,8 @@ async fn run_repair(st: AppState, id: String, req: RepairRequest) {
         let id = id.clone();
         let known = known.clone();
         async move {
-            tracing::warn!("repair {id} failed: {msg}");
+            // msg can carry paths; it goes to the job row and job log, not here.
+            tracing::warn!("repair {id} failed");
             jobs.log(&id, "error", format!("failed: {}", scrub(&msg, &known))).await;
             jobs.set(&id, |j| {
                 j.status = "failed".into();
@@ -1930,8 +1932,7 @@ async fn run_repair(st: AppState, id: String, req: RepairRequest) {
             let after = media::probe_path(&target).await.ok();
             let fixed = after.as_ref().map(|p| p.audio_timeline_ok).unwrap_or(false);
             tracing::info!(
-                "repair {id} finished: {} · verify {} · audio timeline {}",
-                target.display(),
+                "repair {id} finished: verify {} · audio timeline {}",
                 if ok { "ok" } else { "FAILED" },
                 if fixed { "clean" } else { "STILL IRREGULAR" }
             );
