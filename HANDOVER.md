@@ -104,7 +104,7 @@ ui/           React 19 + Vite + Tailwind — TWO front ends, one bundle
   phone/      PhoneApp.tsx, JobsSheet.tsx, ScrubPad.tsx, TimeWheel.tsx
   lib/shared.ts   types and formatters BOTH front ends import
   lib/useJobs.ts  the ONE poller of /api/jobs (store logic in jobStore.ts)
-  entrypoint.sh   renders the nginx config at start: ports, TLS, auth
+  entrypoint.sh   renders the nginx config at start: ports, TLS, auth, no-cache on the HTML pages
 spike/        the experiments that settled the smart-cut design
 ```
 

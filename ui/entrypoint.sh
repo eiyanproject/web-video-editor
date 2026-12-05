@@ -103,9 +103,24 @@ API_BLOCK=$(cat <<API
 API
 )
 
+# The two HTML pages name the hashed bundle files, so a browser that reuses a
+# cached page after an update keeps loading the old bundle until a hard reload.
+# no-cache lets it keep the page but makes it revalidate (ETag -> 304) first.
+# /assets/ is left alone: those filenames carry a content hash. This also
+# covers the try_files fallbacks, which re-enter location matching.
+HTML_BLOCK=$(cat <<HTML
+    location ~* \\.html\$ {
+        $AUTH_BLOCK
+        add_header Cache-Control "no-cache" always;
+    }
+HTML
+)
+
 SITE_BLOCK=$(cat <<SITE
     root /usr/share/nginx/html;
     index index.html;
+
+$HTML_BLOCK
 
     location / {
         $AUTH_BLOCK
@@ -127,6 +142,8 @@ PHONE_PORT="${PHONE_PORT:-8081}"
 PHONE_BLOCK=$(cat <<PHONE
     root /usr/share/nginx/html;
     index phone.html;
+
+$HTML_BLOCK
 
     location / {
         $AUTH_BLOCK
