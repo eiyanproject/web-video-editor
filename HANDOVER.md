@@ -101,7 +101,7 @@ ui/           React 19 + Vite + Tailwind — TWO front ends, one bundle
   ExportPanel.tsx / Batch.tsx / Settings.tsx / Logs.tsx / FolderPicker.tsx
   phone/      PhoneApp.tsx, ScrubPad.tsx, TimeWheel.tsx
   lib/shared.ts   types and formatters BOTH front ends import
-  entrypoint.sh   renders the nginx config at start: ports, TLS, auth
+  entrypoint.sh   renders the nginx config at start: ports, TLS, auth, no-cache on the HTML pages
 spike/        the experiments that settled the smart-cut design
 ```
 
