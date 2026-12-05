@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import FolderPicker from './FolderPicker'
+import { useJobs } from './lib/useJobs'
 
 // Batch container conversion. No player and no timeline: this is for whole
 // files, so a thumbnail and a name is all the identification needed. Every
@@ -8,10 +9,6 @@ import FolderPicker from './FolderPicker'
 type Entry = {
   name: string; abs: string; is_dir: boolean; size: number; mtime: number
   is_video: boolean; problem?: string
-}
-type Job = {
-  id: string; source: string; status: string; progress: number
-  message: string; outputs: string[]
 }
 
 const CONTAINERS = [
@@ -28,7 +25,10 @@ const fmtSize = (n: number) => {
   return `${(n / 1024 ** i).toFixed(i ? 1 : 0)} ${u[i]}`
 }
 
-export default function Batch({ onClose }: { onClose: () => void }) {
+export default function Batch({ onClose, onOpenJobs }: {
+  onClose: () => void
+  onOpenJobs?: (id?: string) => void
+}) {
   const [cwd, setCwd] = useState('')
   const [parent, setParent] = useState<string | null>(null)
   const [entries, setEntries] = useState<Entry[]>([])
@@ -36,7 +36,7 @@ export default function Batch({ onClose }: { onClose: () => void }) {
   const [container, setContainer] = useState('mp4')
   const [outputDir, setOutputDir] = useState('')
   const [overwrite, setOverwrite] = useState(false)
-  const [jobs, setJobs] = useState<Job[]>([])
+  const { jobs, refresh } = useJobs()
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [showPicker, setShowPicker] = useState<null | 'source' | 'dest'>(null)
@@ -78,16 +78,7 @@ export default function Batch({ onClose }: { onClose: () => void }) {
     return () => clearTimeout(t)
   }, [outputDir])
 
-  const refresh = async () => {
-    try { setJobs(await (await fetch('/api/jobs')).json()) } catch { /* transient */ }
-  }
-  useEffect(() => { refresh() }, [])
   const active = jobs.filter((j) => j.status === 'running' || j.status === 'queued')
-  useEffect(() => {
-    if (!active.length) return
-    const id = setInterval(refresh, 1200)
-    return () => clearInterval(id)
-  }, [active.length])
 
   const videos = entries.filter((e) => e.is_video)
   const toggle = (abs: string) => {
@@ -135,6 +126,10 @@ export default function Batch({ onClose }: { onClose: () => void }) {
         <span className="text-sm font-medium text-white/80">Batch remux</span>
         <span className="text-white/35">rewrap containers · stream copy, never re-encoded</span>
         <div className="flex-1" />
+        {onOpenJobs && (
+          <button onClick={() => onOpenJobs()} title="Every job and its log"
+            className="rounded px-2 py-1 text-white/45 hover:bg-white/10 hover:text-white/75">all jobs →</button>
+        )}
         <button onClick={onClose} className="rounded bg-white/10 px-3 py-1 hover:bg-white/20">← Back</button>
       </div>
 

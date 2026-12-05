@@ -5,6 +5,8 @@ import { track, installTelemetryFlush } from './lib/telemetry'
 import { diagnose, reportPlaybackError, reportCodecSupportOnce } from './lib/playback'
 import Settings from './Settings'
 import Logs from './Logs'
+import Jobs from './Jobs'
+import { useJobs, refreshJobs } from './lib/useJobs'
 import Scrubber, { type SpriteIndex } from './Scrubber'
 import MediaInfo, { type Probe } from './MediaInfo'
 import Timeline from './Timeline'
@@ -252,7 +254,11 @@ type Session = {
 }
 
 export default function App() {
-  const [page, setPage] = useState<'edit' | 'settings' | 'logs' | 'batch' | 'cuts'>('edit')
+  const [page, setPage] = useState<'edit' | 'settings' | 'logs' | 'batch' | 'cuts' | 'jobs'>('edit')
+  // Which job the Jobs page opens on, and which job the app log is narrowed to.
+  const [jobFocus, setJobFocus] = useState<string | null>(null)
+  const [logJob, setLogJob] = useState('')
+  const openJobs = (id?: string) => { setJobFocus(id ?? null); setPage('jobs') }
   const [wantShare, setWantShare] = useState(false)
   const [cwd, setCwd] = useState('')
   const [parent, setParent] = useState<string | null>(null)
@@ -289,7 +295,8 @@ export default function App() {
   // change a job already in the queue. Only the Convert button waits, in
   // ExportPanel. The cost is speed - loading a clip builds its keyframe index
   // over the same share the export is reading.
-  const [runningJob, setRunningJob] = useState<{ status: string; message: string } | null>(null)
+  // The one shared poller (`lib/useJobs`): every panel reads the same answer.
+  const { jobs: queue, loaded: queueLoaded, active: runningJob } = useJobs()
   // The newest `finished_at` on the queue, which is how anything here learns
   // that a job ENDED.
   //
@@ -299,20 +306,10 @@ export default function App() {
   // edge is ever seen - and the one thing that has to happen when an export
   // ends silently does not. A high-water mark survives the gap, because the
   // finished job is still sitting in the list when the next poll arrives.
-  const [lastFinished, setLastFinished] = useState<number | null>(null)
-  useEffect(() => {
-    const poll = () =>
-      fetch('/api/jobs')
-        .then((r) => r.json())
-        .then((js: any[]) => {
-          setRunningJob(activeJob(js) ?? null)
-          setLastFinished(js.reduce((m, j) => Math.max(m, j.finished_at || 0), 0))
-        })
-        .catch(() => {})
-    poll()
-    const id = setInterval(poll, runningJob ? 1000 : 8000)
-    return () => clearInterval(id)
-  }, [!!runningJob])
+  const lastFinished = useMemo(
+    () => (queueLoaded ? queue.reduce((m, j) => Math.max(m, j.finished_at || 0), 0) : null),
+    [queue, queueLoaded],
+  )
   const jobBusy = !!runningJob
 
   /** Which shortcut the last keypress matched, so it can be reported once. */
@@ -1262,7 +1259,7 @@ export default function App() {
   const awaitRepair = async (id: string, path: string, cancelled = () => false) => {
     for (let i = 0; i < 900 && !cancelled(); i++) {
       await new Promise((r) => setTimeout(r, 2000))
-      const js = await fetch('/api/jobs').then((r) => r.json()).catch(() => null)
+      const js = await refreshJobs()
       const j = Array.isArray(js) ? js.find((x: any) => x.id === id) : null
       if (!j) return
       if (j.status === 'queued' || j.status === 'running') continue
@@ -1578,10 +1575,13 @@ export default function App() {
     ? `/api/stream?path=${encodeURIComponent(playPath(probe, selected.abs))}`
     : undefined
 
-  if (page === 'logs') return <Logs onClose={() => setPage('edit')} />
-  if (page === 'batch') return <Batch onClose={() => setPage('edit')} />
+  if (page === 'logs') return <Logs job={logJob} onClose={() => { setLogJob(''); setPage('edit') }} />
+  if (page === 'jobs')
+    return <Jobs initialId={jobFocus} onClose={() => setPage('edit')}
+      onOpenLog={(id) => { setLogJob(id); setPage('logs') }} />
+  if (page === 'batch') return <Batch onClose={() => setPage('edit')} onOpenJobs={openJobs} />
   if (page === 'cuts')
-    return <SavedCuts onClose={() => setPage('edit')} onOpen={openFromPath} />
+    return <SavedCuts onClose={() => setPage('edit')} onOpen={openFromPath} onOpenJobs={openJobs} />
   if (page === 'settings')
     return <Settings startWithShare={wantShare}
       onClose={() => { setWantShare(false); setPage('edit'); loadRoots(); openDir('') }} />
@@ -1603,7 +1603,7 @@ export default function App() {
           <span className="min-w-0 flex-1 truncate text-amber-100/70">
             {runningJob?.message || 'working…'} — you can keep editing; Convert waits until the queue is free
           </span>
-          <button onClick={() => setPage('batch')}
+          <button onClick={() => openJobs(runningJob?.id)}
             className="shrink-0 rounded px-2 py-1 text-amber-100/80 hover:bg-white/10">
             see jobs
           </button>
@@ -1728,6 +1728,11 @@ export default function App() {
               title="Every saved cut list: search, open, export, import, delete"
               className="rounded px-3 py-1 text-white/50 hover:bg-white/10 hover:text-white">
               Saved cuts
+            </button>
+            <button onClick={() => openJobs()}
+              title="Every export and repair, with its log"
+              className="rounded px-3 py-1 text-white/50 hover:bg-white/10 hover:text-white">
+              Jobs
             </button>
             <div className="flex-1" />
             {/* Settings stays a button because it is the one people reach for
@@ -1930,8 +1935,9 @@ export default function App() {
                     going to be empty - this makes it the thing you want open
                     while an export runs, instead of a reason to leave for the
                     Log page. */}
-                <Activity />
+                <Activity onOpenJobs={openJobs} />
                 <ExportPanel
+                  onOpenJobs={openJobs}
                   source={loaded.abs}
                   segs={segs}
                   outputDir={outputDir}

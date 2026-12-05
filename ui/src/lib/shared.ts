@@ -69,6 +69,51 @@ export function displayAspect(p: { width: number; height: number; sar?: string }
   return (p.width * num) / (p.height * den)
 }
 
+/** One job, as `/api/jobs` returns it. */
+export type Job = {
+  id: string
+  source: string
+  /** merge | separate | separate_merge | repair */
+  mode: string
+  /** queued | running | done | failed | cancelled | interrupted */
+  status: string
+  progress: number
+  message: string
+  outputs: string[]
+  started_at: number
+  finished_at: number
+  total_seconds: number
+  verified: boolean
+  snapped: { requested_start: number; requested_end: number; actual_start: number; actual_end: number }[]
+  seq: number
+}
+
+/** One line of a job's saved log (`GET /api/jobs/:id/log`). */
+export type JobLogLine = { ts: number; level: string; msg: string }
+
+/** The name to show for a job's source: never the folder it came from. */
+export const jobSourceName = (j: Pick<Job, 'source'>) => j.source.split(/[\\/]/).pop() || j.source
+
+/** A job and its log as plain text, for copy and download. Names the source
+ *  once, in the header; the log lines themselves carry no file names. */
+export function jobLogText(job: Job, lines: JobLogLine[]): string {
+  const when = (t: number) => (t ? new Date(t * 1000).toISOString() : '-')
+  const head = [
+    `job ${job.id}`,
+    `source   ${jobSourceName(job)}`,
+    `kind     ${job.mode}`,
+    `status   ${job.status}${job.message ? ` - ${job.message}` : ''}`,
+    `queued   ${when(job.started_at)}`,
+    `finished ${when(job.finished_at)}`,
+    '',
+  ]
+  return head
+    .concat(lines.map((l) => `${when(l.ts).slice(11, 19)} ${l.level.toUpperCase().padEnd(5)} ${l.msg}`))
+    .join('\n')
+}
+
+export const isUnfinished = (status: string) => status === 'queued' || status === 'running'
+
 /**
  * The job worth showing from `/api/jobs`: the one running, else the next to.
  *
