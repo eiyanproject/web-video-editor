@@ -106,6 +106,8 @@ ui/           React 19 + Vite + Tailwind — TWO front ends, one bundle
   lib/useJobs.ts  the ONE poller of /api/jobs (store logic in jobStore.ts)
   entrypoint.sh   renders the nginx config at start: ports, TLS, auth, no-cache on the HTML pages
 spike/        the experiments that settled the smart-cut design
+monitoring/   alert rules (web-video-editor.rules.yml), deployed from homelab-monitoring - docs/MONITORING.md
+scripts/      check-*.sh helpers; check-alert-rules.sh guards the rules against metric renames
 ```
 
 `segments.ts` and `lib/shared.ts` are the shared floor: the edit model, the timecode
