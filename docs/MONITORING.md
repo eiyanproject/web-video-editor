@@ -49,6 +49,19 @@ A useful first alert: `veditor_share_mounted == 0`, and
 `veditor_jobs{state="queued"} > 0 and veditor_jobs{state="running"} == 0` for
 more than a few minutes, which means the queue has stalled rather than drained.
 
+## Alert rules
+
+`monitoring/web-video-editor.rules.yml` holds three rules: **down**
+(`up == 0`, 5 m), **share unmounted** (`veditor_share_mounted == 0`, 5 m) and
+**queue stalled** (queued > 0 with nothing running, 10 m). Each has a summary and
+an `Action:` line. They are written here, next to the metrics, but **loaded from
+the homelab-monitoring repo**: copy the group into its rules directory and review
+it there. Until that is done nothing alerts, and alerts only reach you once
+delivery works. `scripts/check-alert-rules.sh` checks that every metric the rules
+use is one `api/src/obs.rs` emits (and runs `promtool` if installed).
+`veditor_jobs` counts this process's jobs only, so a restart empties the queue
+and clears the alert.
+
 ## Registering it
 
 On the mon LXC, add to `/srv/monitoring/targets/services.json`:

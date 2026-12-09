@@ -1,0 +1,53 @@
+# Alert rules for web-video-editor (WVE-10).
+#
+# The source of truth for what to alert on lives here, next to the metrics it
+# uses. The rules are DEPLOYED from the homelab-monitoring repo: copy this group
+# into that repo's rules directory and review it there (see docs/MONITORING.md,
+# "Alert rules"). Nothing in this repo loads this file.
+#
+# Symptoms only (OBS-06): each alert says what to do. Labels match the
+# services.json entry: service="web-video-editor".
+groups:
+  - name: web-video-editor
+    rules:
+      - alert: WebVideoEditorDown
+        expr: up{service="web-video-editor"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          service: web-video-editor
+        annotations:
+          summary: "web-video-editor is not answering /metrics"
+          description: >-
+            The scrape of 192.168.0.20:80/metrics has failed for 5 minutes.
+            Action: open /healthz; if it is down, `docker compose ps` in CT 114
+            and read Settings -> Log (config/logs/veditor.jsonl).
+
+      - alert: WebVideoEditorShareUnmounted
+        expr: veditor_share_mounted{service="web-video-editor"} == 0
+        for: 5m
+        labels:
+          severity: warning
+          service: web-video-editor
+        annotations:
+          summary: "web-video-editor share {{ $labels.share }} is not mounted"
+          description: >-
+            Nothing can be opened or exported from this share, and /readyz is
+            503. Action: check the SMB server and the mount in CT 114, then
+            Settings -> Shares -> reconnect.
+
+      - alert: WebVideoEditorQueueStalled
+        expr: >-
+          (veditor_jobs{service="web-video-editor",state="queued"} > 0)
+          and on(service)
+          (veditor_jobs{service="web-video-editor",state="running"} == 0)
+        for: 10m
+        labels:
+          severity: warning
+          service: web-video-editor
+        annotations:
+          summary: "web-video-editor has queued exports and none running"
+          description: >-
+            Jobs have waited 10 minutes with nothing running, so the queue has
+            stalled rather than drained. Action: open the Jobs page, cancel the
+            queued jobs and re-submit; restart the api container if it recurs.
