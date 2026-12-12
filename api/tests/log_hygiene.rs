@@ -45,7 +45,11 @@ fn tracing_calls_never_print_paths_or_sources() {
             }
         }
     }
-    assert!(bad.is_empty(), "log lines that print a path:\n{}", bad.join("\n"));
+    assert!(
+        bad.is_empty(),
+        "log lines that print a path:\n{}",
+        bad.join("\n")
+    );
 }
 
 #[test]

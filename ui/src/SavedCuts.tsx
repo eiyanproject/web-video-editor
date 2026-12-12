@@ -443,7 +443,7 @@ export default function SavedCuts({
         try {
           parsed = JSON.parse(text)
         } catch (e: any) {
-          throw new Error(`${f.name} is not valid JSON: ${e.message ?? e}`)
+          throw new Error(`${f.name} is not valid JSON: ${e.message ?? e}`, { cause: e })
         }
         // A bundle, a bare array, or one old-style .wve.json object - all three
         // flatten into one list, so you can select all 719 loose files at once.

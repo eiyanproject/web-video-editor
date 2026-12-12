@@ -1,0 +1,17 @@
+# Mutation tests (cargo-mutants over api/) on GitHub's runners. Run by hand
+# after a major change or a fix: Actions -> Mutation -> Run workflow. Never
+# fails on surviving mutants; it lists them.
+name: Mutation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mutation:
+    uses: eiyanproject/homelab/.github/workflows/mutation.yml@main
+    with:
+      language: rust
+      working-directory: api

@@ -16,7 +16,7 @@ import Batch from './Batch'
 import SavedCuts from './SavedCuts'
 import { useSegments, splitAt, toggleKeep, mergeAt, moveBoundary, snapToKeyframe, normalise, cutCost } from './segments'
 import {
-  type Entry, fmtSize, fmtDate, parseTimecode, fmtTimecode, displayAspect, PHONE_PORT, activeJob,
+  type Entry, fmtSize, fmtDate, parseTimecode, fmtTimecode, displayAspect, PHONE_PORT,
 } from './lib/shared'
 
 // Paths are absolute container paths throughout. No root/rel pairs: you can

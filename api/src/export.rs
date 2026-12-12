@@ -87,13 +87,17 @@ fn plan_segment(a: f64, b: f64, kf: &[f64], eps: f64) -> Vec<Piece> {
     let k_after = |t: f64| kf.iter().copied().find(|&k| k > t + eps);
     let k_at_or_before = |t: f64| kf.iter().copied().rev().find(|&k| k <= t + eps);
 
-    let starts_clean = k_at_or_before(a).map(|k| (a - k).abs() <= eps).unwrap_or(false);
+    let starts_clean = k_at_or_before(a)
+        .map(|k| (a - k).abs() <= eps)
+        .unwrap_or(false);
     let a_next = k_after(a);
     let b_prev = k_at_or_before(b);
 
     // The whole segment lives inside one GOP: nothing can be copied.
     match (starts_clean, a_next, b_prev) {
-        (false, Some(next), _) if next >= b - eps => return vec![Piece::Encode { start: a, end: b }],
+        (false, Some(next), _) if next >= b - eps => {
+            return vec![Piece::Encode { start: a, end: b }]
+        }
         _ => {}
     }
 
@@ -101,7 +105,10 @@ fn plan_segment(a: f64, b: f64, kf: &[f64], eps: f64) -> Vec<Piece> {
     let body_start = if starts_clean {
         a
     } else if let Some(next) = a_next {
-        out.push(Piece::Encode { start: a, end: next });
+        out.push(Piece::Encode {
+            start: a,
+            end: next,
+        });
         next
     } else {
         return vec![Piece::Encode { start: a, end: b }];
@@ -113,10 +120,16 @@ fn plan_segment(a: f64, b: f64, kf: &[f64], eps: f64) -> Vec<Piece> {
     };
 
     if body_end > body_start + eps {
-        out.push(Piece::Copy { start: body_start, end: body_end });
+        out.push(Piece::Copy {
+            start: body_start,
+            end: body_end,
+        });
     }
     if b > body_end + eps {
-        out.push(Piece::Encode { start: body_end, end: b });
+        out.push(Piece::Encode {
+            start: body_end,
+            end: b,
+        });
     }
     out
 }
@@ -248,7 +261,11 @@ fn persist_key(j: &Job) -> String {
         j.parts,
         j.total_seconds,
         j.finished_at,
-        if is_end_state(&j.status) { j.message.as_str() } else { "" },
+        if is_end_state(&j.status) {
+            j.message.as_str()
+        } else {
+            ""
+        },
     )
 }
 
@@ -344,7 +361,7 @@ impl Jobs {
 /// True for a word that is plainly a filesystem path. Deliberately narrow:
 /// ffmpeg's own text is full of slashes that are not paths (`kb/s`, `mp4a / 0x..`).
 fn looks_like_path(tok: &str) -> bool {
-    let t = tok.trim_start_matches(|c: char| matches!(c, '\'' | '"' | '(' | '['));
+    let t = tok.trim_start_matches(['\'', '"', '(', '[']);
     let b = t.as_bytes();
     (t.starts_with('/') && t.len() > 1)
         || t.starts_with("./")
@@ -379,7 +396,7 @@ pub fn scrub(line: &str, known: &[String]) -> String {
         }
     }
     // Longest first, so a folder cannot take a bite out of a file inside it.
-    names.sort_by(|a, b| b.len().cmp(&a.len()));
+    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
     let mut s = line.to_string();
     for n in &names {
         s = s.replace(n.as_str(), "<path>");
@@ -429,7 +446,9 @@ async fn wait_for_slot(st: &AppState, id: &str) -> bool {
             let ahead = {
                 let m = st.jobs.map.read().await;
                 let mine = m.get(id).map(|j| j.seq).unwrap_or(0);
-                m.values().filter(|j| j.status == "queued" && j.seq < mine).count()
+                m.values()
+                    .filter(|j| j.status == "queued" && j.seq < mine)
+                    .count()
             };
             if running < limit && ahead == 0 {
                 st.jobs
@@ -482,11 +501,19 @@ fn nearest(t: f64, kf: &[f64]) -> f64 {
     let mut hi = kf.len() - 1;
     while lo < hi {
         let mid = (lo + hi) / 2;
-        if kf[mid] < t { lo = mid + 1 } else { hi = mid }
+        if kf[mid] < t {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
     }
     let b = kf[lo];
     let a = kf[lo.saturating_sub(1)];
-    if (t - a).abs() <= (b - t).abs() { a } else { b }
+    if (t - a).abs() <= (b - t).abs() {
+        a
+    } else {
+        b
+    }
 }
 
 // ---------------------------------------------------------------- audio repair
@@ -500,7 +527,11 @@ fn nearest(t: f64, kf: &[f64]) -> f64 {
 /// bitrate of the video beside it.
 fn audio_kbps(probe: &media::Probe) -> u32 {
     let track = probe.audio.first().map(|a| a.bit_rate).unwrap_or(0);
-    let from_track = if track > 0 { (track / 1000) as f64 } else { 0.0 };
+    let from_track = if track > 0 {
+        (track / 1000) as f64
+    } else {
+        0.0
+    };
     let guess = if from_track > 0.0 {
         from_track
     } else if probe.bit_rate > 0 {
@@ -508,7 +539,7 @@ fn audio_kbps(probe: &media::Probe) -> u32 {
     } else {
         192.0
     };
-    guess.max(128.0).min(320.0).round() as u32
+    guess.clamp(128.0, 320.0).round() as u32
 }
 
 /// Extra ffmpeg arguments that rebuild a broken audio timeline, or nothing.
@@ -523,8 +554,8 @@ fn audio_kbps(probe: &media::Probe) -> u32 {
 /// carry the holes through as timestamp jumps; the filter fills them with
 /// silence so the output has one continuous, regularly-framed timeline. Where
 /// the damage is inside the AAC payload rather than the sample table - frames
-/// with an impossible TNS order, or channel elements that were never allocated
-/// - the decoder drops those frames and the filter covers them too, which
+/// with an impossible TNS order, or channel elements that were never allocated -
+/// the decoder drops those frames and the filter covers them too, which
 /// turns a dead player into a few milliseconds of silence.
 ///
 /// Returns an empty vector when the source's audio is sound, so a clean file is
@@ -534,9 +565,12 @@ fn audio_repair_args(probe: &media::Probe) -> Vec<String> {
         return Vec::new();
     }
     vec![
-        "-c:a".into(), "aac".into(),
-        "-b:a".into(), format!("{}k", audio_kbps(probe)),
-        "-af".into(), "aresample=async=1:min_hard_comp=0.100:first_pts=0".into(),
+        "-c:a".into(),
+        "aac".into(),
+        "-b:a".into(),
+        format!("{}k", audio_kbps(probe)),
+        "-af".into(),
+        "aresample=async=1:min_hard_comp=0.100:first_pts=0".into(),
     ]
 }
 
@@ -636,7 +670,10 @@ async fn run_ffmpeg(
                 if let Ok(us) = v.trim().parse::<f64>() {
                     if total > 0.0 {
                         let frac = (us / 1e6 / total).clamp(0.0, 1.0);
-                        jobs.set(id, |j| j.progress = (base_done + frac * slice).clamp(0.0, 1.0)).await;
+                        jobs.set(id, |j| {
+                            j.progress = (base_done + frac * slice).clamp(0.0, 1.0)
+                        })
+                        .await;
                     }
                 }
             }
@@ -657,7 +694,9 @@ async fn run_ffmpeg(
     } else {
         // The whole tail goes in the job log, not just the last line: the last
         // line is usually `Conversion failed!`, and the reason is above it.
-        let mut lines = vec![format!("ffmpeg failed ({status}); the end of its output follows")];
+        let mut lines = vec![format!(
+            "ffmpeg failed ({status}); the end of its output follows"
+        )];
         lines.extend(
             tail.iter()
                 .filter(|l| !l.trim().is_empty())
@@ -678,14 +717,29 @@ async fn run_ffmpeg(
 /// seconds of video is worse than one that failed outright.
 async fn verify(path: &Path, expected: f64) -> (bool, String) {
     let out = tokio::process::Command::new("ffprobe")
-        .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
+        ])
         .arg(path)
         .output()
         .await;
-    let Ok(o) = out else { return (false, "could not probe the output".into()) };
-    let got: f64 = String::from_utf8_lossy(&o.stdout).trim().parse().unwrap_or(0.0);
+    let Ok(o) = out else {
+        return (false, "could not probe the output".into());
+    };
+    let got: f64 = String::from_utf8_lossy(&o.stdout)
+        .trim()
+        .parse()
+        .unwrap_or(0.0);
     if got <= 0.0 {
-        return (false, "output has no duration - it is probably broken".into());
+        return (
+            false,
+            "output has no duration - it is probably broken".into(),
+        );
     }
     let drift = (got - expected).abs();
     if drift > expected * 0.02 + 1.0 {
@@ -726,6 +780,7 @@ fn fragment_encoder(codec: &str) -> Option<&'static str> {
 /// fragment, so it tolerates the parameter-set differences between a
 /// freshly-encoded piece and the original stream. Same measurement, three
 /// variants: only the all-TS route decodes clean.
+#[allow(clippy::too_many_arguments)]
 async fn run_smart_cut(
     st: &AppState,
     jobs: &Jobs,
@@ -739,7 +794,11 @@ async fn run_smart_cut(
     ext: &str,
 ) -> Result<(f64, usize), String> {
     let _ = st;
-    let eps = if probe.fps > 0.0 { 0.5 / probe.fps } else { 0.02 };
+    let eps = if probe.fps > 0.0 {
+        0.5 / probe.fps
+    } else {
+        0.02
+    };
     let enc = fragment_encoder(&probe.video_codec)
         .ok_or_else(|| format!("{} cannot be frame-exact cut", probe.video_codec))?;
     let bsf = ts_bsf(&probe.video_codec)
@@ -758,8 +817,14 @@ async fn run_smart_cut(
 
     tracing::info!(
         "smart-cut: {} piece(s), re-encoding {:.2}s of {:.1}s ({:.2}%)",
-        pieces.len(), reencoded, total,
-        if total > 0.0 { reencoded / total * 100.0 } else { 0.0 }
+        pieces.len(),
+        reencoded,
+        total,
+        if total > 0.0 {
+            reencoded / total * 100.0
+        } else {
+            0.0
+        }
     );
     jobs.set(id, |j| {
         j.message = format!("frame-exact · rebuilding {reencoded:.1}s of {total:.0}s");
@@ -784,17 +849,28 @@ async fn run_smart_cut(
 
     for (i, piece) in pieces.iter().enumerate() {
         let part = tmp.join(format!("p{i:04}.ts"));
-        let slice = if total > 0.0 { piece.span() / total * 0.85 } else { 0.0 };
+        let slice = if total > 0.0 {
+            piece.span() / total * 0.85
+        } else {
+            0.0
+        };
 
         let args: Vec<String> = match piece {
             Piece::Copy { start, end } => {
                 let mut v: Vec<String> = vec![
-                    "-hide_banner".into(), "-nostdin".into(), "-y".into(),
-                    "-ss".into(), format!("{start:.4}"),
-                    "-i".into(), src.to_string_lossy().to_string(),
-                    "-t".into(), format!("{:.4}", end - start),
-                    "-c".into(), "copy".into(),
-                    "-bsf:v".into(), bsf.into(),
+                    "-hide_banner".into(),
+                    "-nostdin".into(),
+                    "-y".into(),
+                    "-ss".into(),
+                    format!("{start:.4}"),
+                    "-i".into(),
+                    src.to_string_lossy().to_string(),
+                    "-t".into(),
+                    format!("{:.4}", end - start),
+                    "-c".into(),
+                    "copy".into(),
+                    "-bsf:v".into(),
+                    bsf.into(),
                 ];
                 // A copied piece still gets its audio rebuilt when the source's
                 // timeline is broken, or the holes would be carried into the TS
@@ -806,9 +882,13 @@ async fn run_smart_cut(
                     // after the longer stream, leaving a gap in the picture.
                     // Every piece must end when its video ends.
                     "-shortest".into(),
-                    "-avoid_negative_ts".into(), "make_zero".into(),
-                    "-f".into(), "mpegts".into(),
-                    "-progress".into(), "pipe:1".into(), "-nostats".into(),
+                    "-avoid_negative_ts".into(),
+                    "make_zero".into(),
+                    "-f".into(),
+                    "mpegts".into(),
+                    "-progress".into(),
+                    "pipe:1".into(),
+                    "-nostats".into(),
                     part.to_string_lossy().to_string(),
                 ]);
                 v
@@ -818,20 +898,34 @@ async fn run_smart_cut(
                 // to the preceding keyframe then decodes and discards up to the
                 // exact timestamp asked for.
                 let mut v: Vec<String> = vec![
-                    "-hide_banner".into(), "-nostdin".into(), "-y".into(),
-                    "-ss".into(), format!("{start:.4}"),
-                    "-i".into(), src.to_string_lossy().to_string(),
+                    "-hide_banner".into(),
+                    "-nostdin".into(),
+                    "-y".into(),
+                    "-ss".into(),
+                    format!("{start:.4}"),
+                    "-i".into(),
+                    src.to_string_lossy().to_string(),
                     // Frame count, not duration: -t rounding was adding a frame
                     // at each boundary, and four boundaries is four frames of
                     // drift for no reason.
                     "-frames:v".into(),
                     format!("{}", ((end - start) * probe.fps).round().max(1.0) as i64),
-                    "-c:v".into(), enc.into(),
+                    "-c:v".into(),
+                    enc.into(),
                     "-pix_fmt".into(),
-                    if probe.pix_fmt.is_empty() { "yuv420p".into() } else { probe.pix_fmt.clone() },
+                    if probe.pix_fmt.is_empty() {
+                        "yuv420p".into()
+                    } else {
+                        probe.pix_fmt.clone()
+                    },
                 ];
                 if enc == "libx264" {
-                    v.extend(["-crf".into(), "16".into(), "-preset".into(), "medium".into()]);
+                    v.extend([
+                        "-crf".into(),
+                        "16".into(),
+                        "-preset".into(),
+                        "medium".into(),
+                    ]);
                     if !probe.profile.is_empty() {
                         v.extend(["-profile:v".into(), probe.profile.to_lowercase()]);
                     }
@@ -879,18 +973,27 @@ async fn run_smart_cut(
                 // the handful of seconds of audio in a fragment keeps the piece
                 // internally consistent; copied pieces are untouched, so this is
                 // still a couple of seconds of audio per cut, not a re-encode.
-                if probe.audio.first().map(|a| a.codec == "aac").unwrap_or(false) {
+                if probe
+                    .audio
+                    .first()
+                    .map(|a| a.codec == "aac")
+                    .unwrap_or(false)
+                {
                     // Match the source rather than assuming: a hardcoded rate
                     // either throws away quality on a good source or wastes
                     // bits on a modest one. Only these few seconds are affected.
                     let kbps = if probe.bit_rate > 0 {
-                        ((probe.bit_rate as f64 * 0.12) / 1000.0).round().clamp(96.0, 320.0) as u32
+                        ((probe.bit_rate as f64 * 0.12) / 1000.0)
+                            .round()
+                            .clamp(96.0, 320.0) as u32
                     } else {
                         192
                     };
                     v.extend([
-                        "-c:a".into(), "aac".into(),
-                        "-b:a".into(), format!("{kbps}k"),
+                        "-c:a".into(),
+                        "aac".into(),
+                        "-b:a".into(),
+                        format!("{kbps}k"),
                     ]);
                     // Re-encoding alone does not repair a broken timeline - the
                     // holes survive as timestamp jumps. The resampler is what
@@ -906,9 +1009,13 @@ async fn run_smart_cut(
                 }
                 v.extend([
                     "-shortest".into(),
-                    "-avoid_negative_ts".into(), "make_zero".into(),
-                    "-f".into(), "mpegts".into(),
-                    "-progress".into(), "pipe:1".into(), "-nostats".into(),
+                    "-avoid_negative_ts".into(),
+                    "make_zero".into(),
+                    "-f".into(),
+                    "mpegts".into(),
+                    "-progress".into(),
+                    "pipe:1".into(),
+                    "-nostats".into(),
                     part.to_string_lossy().to_string(),
                 ]);
                 v
@@ -922,7 +1029,12 @@ async fn run_smart_cut(
             jobs.log(
                 id,
                 "info",
-                format!("smart-cut: re-encoding piece {}/{} ({:.2}s)", i + 1, pieces.len(), piece.span()),
+                format!(
+                    "smart-cut: re-encoding piece {}/{} ({:.2}s)",
+                    i + 1,
+                    pieces.len(),
+                    piece.span()
+                ),
             )
             .await;
         }
@@ -949,29 +1061,51 @@ async fn run_smart_cut(
             .join("|")
     );
     let mut args: Vec<String> = vec![
-        "-hide_banner".into(), "-nostdin".into(), "-y".into(),
-        "-fflags".into(), "+genpts".into(),
-        "-i".into(), joined_input,
-        "-c".into(), "copy".into(),
-        "-avoid_negative_ts".into(), "make_zero".into(),
-        "-max_interleave_delta".into(), "0".into(),
-        "-muxdelay".into(), "0".into(), "-muxpreload".into(), "0".into(),
+        "-hide_banner".into(),
+        "-nostdin".into(),
+        "-y".into(),
+        "-fflags".into(),
+        "+genpts".into(),
+        "-i".into(),
+        joined_input,
+        "-c".into(),
+        "copy".into(),
+        "-avoid_negative_ts".into(),
+        "make_zero".into(),
+        "-max_interleave_delta".into(),
+        "0".into(),
+        "-muxdelay".into(),
+        "0".into(),
+        "-muxpreload".into(),
+        "0".into(),
     ];
     if matches!(ext, "mp4" | "m4v" | "mov") {
         args.push("-movflags".into());
         args.push("+faststart".into());
         // Coming out of TS, AAC needs its ADTS framing converted back.
-        if probe.audio.first().map(|a| a.codec == "aac").unwrap_or(false) {
+        if probe
+            .audio
+            .first()
+            .map(|a| a.codec == "aac")
+            .unwrap_or(false)
+        {
             args.push("-bsf:a".into());
             args.push("aac_adtstoasc".into());
         }
     }
-    args.push("-f".into()); args.push(muxer_for(ext).into());
-    args.push("-progress".into()); args.push("pipe:1".into());
+    args.push("-f".into());
+    args.push(muxer_for(ext).into());
+    args.push("-progress".into());
+    args.push("pipe:1".into());
     args.push("-nostats".into());
     args.push(part_out.to_string_lossy().to_string());
 
-    jobs.log(id, "info", format!("smart-cut: joining {} piece(s)", parts.len())).await;
+    jobs.log(
+        id,
+        "info",
+        format!("smart-cut: joining {} piece(s)", parts.len()),
+    )
+    .await;
     let r = run_ffmpeg(jobs, id, args, 0.85, 0.15, total).await;
     let _ = tokio::fs::remove_dir_all(tmp).await;
     r?;
@@ -980,7 +1114,13 @@ async fn run_smart_cut(
         .await
         .map_err(|_| format!("cannot finalise {}", target.display()))?;
 
-    Ok((total, pieces.iter().filter(|p| matches!(p, Piece::Encode { .. })).count()))
+    Ok((
+        total,
+        pieces
+            .iter()
+            .filter(|p| matches!(p, Piece::Encode { .. }))
+            .count(),
+    ))
 }
 
 /// Concatenates finished output files into one.
@@ -988,6 +1128,7 @@ async fn run_smart_cut(
 /// Used by "safe join" in both cutting modes. Joining complete, independently
 /// valid files is more forgiving than asking the muxer to stitch across
 /// discontinuities in a single pass.
+#[allow(clippy::too_many_arguments)]
 async fn join_finished_files(
     jobs: &Jobs,
     id: &str,
@@ -1013,28 +1154,46 @@ async fn join_finished_files(
 
     let part = joined.with_extension(format!("{ext}.part"));
     let mut args: Vec<String> = vec![
-        "-hide_banner".into(), "-nostdin".into(), "-y".into(),
-        "-fflags".into(), "+genpts".into(),
-        "-f".into(), "concat".into(), "-safe".into(), "0".into(),
-        "-i".into(), list.to_string_lossy().to_string(),
-        "-c".into(), "copy".into(),
-        "-avoid_negative_ts".into(), "make_zero".into(),
-        "-max_interleave_delta".into(), "0".into(),
-        "-muxdelay".into(), "0".into(), "-muxpreload".into(), "0".into(),
+        "-hide_banner".into(),
+        "-nostdin".into(),
+        "-y".into(),
+        "-fflags".into(),
+        "+genpts".into(),
+        "-f".into(),
+        "concat".into(),
+        "-safe".into(),
+        "0".into(),
+        "-i".into(),
+        list.to_string_lossy().to_string(),
+        "-c".into(),
+        "copy".into(),
+        "-avoid_negative_ts".into(),
+        "make_zero".into(),
+        "-max_interleave_delta".into(),
+        "0".into(),
+        "-muxdelay".into(),
+        "0".into(),
+        "-muxpreload".into(),
+        "0".into(),
     ];
     if matches!(ext, "mp4" | "m4v" | "mov") {
         args.push("-movflags".into());
         args.push("+faststart".into());
     }
-    args.push("-f".into()); args.push(muxer_for(ext).into());
-    args.push("-progress".into()); args.push("pipe:1".into());
+    args.push("-f".into());
+    args.push(muxer_for(ext).into());
+    args.push("-progress".into());
+    args.push("pipe:1".into());
     args.push("-nostats".into());
     args.push(part.to_string_lossy().to_string());
 
     let r = run_ffmpeg(jobs, id, args, 0.9, 0.1, total).await;
     let _ = tokio::fs::remove_file(&list).await;
     match r {
-        Err(e) => { let _ = tokio::fs::remove_file(&part).await; Err(e) }
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&part).await;
+            Err(e)
+        }
         Ok(()) => tokio::fs::rename(&part, &joined)
             .await
             .map(|_| joined.to_string_lossy().to_string())
@@ -1055,7 +1214,8 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
         async move {
             // msg can carry paths; it goes to the job row and job log, not here.
             tracing::warn!("export {id} failed");
-            jobs.log(&id, "error", format!("failed: {}", scrub(&msg, &known))).await;
+            jobs.log(&id, "error", format!("failed: {}", scrub(&msg, &known)))
+                .await;
             jobs.set(&id, |j| {
                 j.status = "failed".into();
                 j.message = msg;
@@ -1075,7 +1235,9 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
         Err(e) => return fail(format!("cannot read the source: {e:?}")).await,
     };
 
-    let kf = media::load_keyframes(&st, &req.source).await.unwrap_or_default();
+    let kf = media::load_keyframes(&st, &req.source)
+        .await
+        .unwrap_or_default();
     jobs.log(
         &id,
         "info",
@@ -1115,7 +1277,8 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
         .await;
         tracing::warn!(
             "export {id}: frame-exact unavailable for {} (vfr={}), falling back to keyframe-snap",
-            probe.video_codec, probe.vfr
+            probe.video_codec,
+            probe.vfr
         );
     }
 
@@ -1128,7 +1291,11 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
             (s.start.max(0.0), s.end.min(probe.duration))
         } else {
             let a = nearest(s.start, &kf).max(0.0);
-            let b = if (s.end - probe.duration).abs() < 0.05 { s.end } else { nearest(s.end, &kf) };
+            let b = if (s.end - probe.duration).abs() < 0.05 {
+                s.end
+            } else {
+                nearest(s.end, &kf)
+            };
             (a, b)
         };
         if b - a < 0.05 {
@@ -1149,7 +1316,9 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
     let total: f64 = segs.iter().map(|(a, b)| b - a).sum();
     let ext = out_ext(&req, &src);
     let stem = if req.basename.trim().is_empty() {
-        src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "output".into())
+        src.file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "output".into())
     } else {
         req.basename.trim().to_string()
     };
@@ -1210,7 +1379,11 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
             segs.len(),
             total,
             req.mode,
-            if exact_ok { "frame-exact" } else { "keyframe-snap" },
+            if exact_ok {
+                "frame-exact"
+            } else {
+                "keyframe-snap"
+            },
         ),
     )
     .await;
@@ -1223,7 +1396,11 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
             Err(format!("{} already exists", target.display()))
         } else {
             let tmp = outdir.join(format!(".{stem}.smartcut"));
-            match run_smart_cut(&st, &jobs, &id, &src, &probe, &segs, &kf, &tmp, &target, &ext).await {
+            match run_smart_cut(
+                &st, &jobs, &id, &src, &probe, &segs, &kf, &tmp, &target, &ext,
+            )
+            .await
+            {
                 Ok((_dur, frags)) => {
                     tracing::info!("export {id}: frame-exact, {frags} fragment(s) rebuilt");
                     outputs.push(target.to_string_lossy().to_string());
@@ -1247,7 +1424,11 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
             }
             let tmp = outdir.join(format!(".{stem}.smartcut{i}"));
             let one = [*seg];
-            match run_smart_cut(&st, &jobs, &id, &src, &probe, &one, &kf, &tmp, &target, &ext).await {
+            match run_smart_cut(
+                &st, &jobs, &id, &src, &probe, &one, &kf, &tmp, &target, &ext,
+            )
+            .await
+            {
                 Ok(_) => outputs.push(target.to_string_lossy().to_string()),
                 Err(e) => {
                     let _ = tokio::fs::remove_dir_all(&tmp).await;
@@ -1261,8 +1442,24 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
         // then join those. Otherwise the two buttons would quietly do the same
         // thing whenever exact cutting was on.
         if acc.is_ok() && req.mode == "separate_merge" && outputs.len() > 1 {
-            jobs.log(&id, "info", format!("join: {} finished file(s)", outputs.len())).await;
-            match join_finished_files(&jobs, &id, &outdir, &stem, &ext, &outputs, req.overwrite, total).await {
+            jobs.log(
+                &id,
+                "info",
+                format!("join: {} finished file(s)", outputs.len()),
+            )
+            .await;
+            match join_finished_files(
+                &jobs,
+                &id,
+                &outdir,
+                &stem,
+                &ext,
+                &outputs,
+                req.overwrite,
+                total,
+            )
+            .await
+            {
                 Ok(joined) => {
                     for f in &outputs {
                         let _ = tokio::fs::remove_file(f).await;
@@ -1284,23 +1481,37 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
             }
             let part = target.with_extension(format!("{ext}.part"));
             let mut args: Vec<String> = vec![
-                "-hide_banner".into(), "-nostdin".into(), "-y".into(),
-                "-ss".into(), format!("{a:.3}"),
-                "-i".into(), src.to_string_lossy().to_string(),
-                "-t".into(), format!("{:.3}", b - a),
-                "-c".into(), "copy".into(),
-                "-avoid_negative_ts".into(), "make_zero".into(),
-                "-map".into(), "0".into(),
-                "-map_metadata".into(), "0".into(),
+                "-hide_banner".into(),
+                "-nostdin".into(),
+                "-y".into(),
+                "-ss".into(),
+                format!("{a:.3}"),
+                "-i".into(),
+                src.to_string_lossy().to_string(),
+                "-t".into(),
+                format!("{:.3}", b - a),
+                "-c".into(),
+                "copy".into(),
+                "-avoid_negative_ts".into(),
+                "make_zero".into(),
+                "-map".into(),
+                "0".into(),
+                "-map_metadata".into(),
+                "0".into(),
             ];
             args.extend(repair.iter().cloned());
-            if let Some(f) = bsf { args.push("-bsf:a".into()); args.push(f.into()); }
+            if let Some(f) = bsf {
+                args.push("-bsf:a".into());
+                args.push(f.into());
+            }
             if matches!(ext.as_str(), "mp4" | "m4v" | "mov") {
                 args.push("-movflags".into());
                 args.push("+faststart".into());
             }
-            args.push("-f".into()); args.push(muxer_for(&ext).into());
-            args.push("-progress".into()); args.push("pipe:1".into());
+            args.push("-f".into());
+            args.push(muxer_for(&ext).into());
+            args.push("-progress".into());
+            args.push("pipe:1".into());
             args.push("-nostats".into());
             args.push(part.to_string_lossy().to_string());
 
@@ -1347,26 +1558,50 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
                 } else {
                     let part = joined.with_extension(format!("{ext}.part"));
                     let mut args: Vec<String> = vec![
-                        "-hide_banner".into(), "-nostdin".into(), "-y".into(),
-                        "-fflags".into(), "+genpts".into(),
-                        "-f".into(), "concat".into(), "-safe".into(), "0".into(),
-                        "-i".into(), list.to_string_lossy().to_string(),
-                        "-c".into(), "copy".into(),
-                        "-avoid_negative_ts".into(), "make_zero".into(),
-                        "-max_interleave_delta".into(), "0".into(),
-                        "-muxdelay".into(), "0".into(), "-muxpreload".into(), "0".into(),
+                        "-hide_banner".into(),
+                        "-nostdin".into(),
+                        "-y".into(),
+                        "-fflags".into(),
+                        "+genpts".into(),
+                        "-f".into(),
+                        "concat".into(),
+                        "-safe".into(),
+                        "0".into(),
+                        "-i".into(),
+                        list.to_string_lossy().to_string(),
+                        "-c".into(),
+                        "copy".into(),
+                        "-avoid_negative_ts".into(),
+                        "make_zero".into(),
+                        "-max_interleave_delta".into(),
+                        "0".into(),
+                        "-muxdelay".into(),
+                        "0".into(),
+                        "-muxpreload".into(),
+                        "0".into(),
                     ];
                     if matches!(ext.as_str(), "mp4" | "m4v" | "mov") {
-                        args.push("-movflags".into()); args.push("+faststart".into());
+                        args.push("-movflags".into());
+                        args.push("+faststart".into());
                     }
-                    args.push("-f".into()); args.push(muxer_for(&ext).into());
-                    args.push("-progress".into()); args.push("pipe:1".into());
+                    args.push("-f".into());
+                    args.push(muxer_for(&ext).into());
+                    args.push("-progress".into());
+                    args.push("pipe:1".into());
                     args.push("-nostats".into());
                     args.push(part.to_string_lossy().to_string());
 
-                    jobs.log(&id, "info", format!("join: {} finished file(s)", outputs.len())).await;
+                    jobs.log(
+                        &id,
+                        "info",
+                        format!("join: {} finished file(s)", outputs.len()),
+                    )
+                    .await;
                     match run_ffmpeg(&jobs, &id, args, 0.9, 0.1, total).await {
-                        Err(e) => { let _ = tokio::fs::remove_file(&part).await; acc = Err(e); }
+                        Err(e) => {
+                            let _ = tokio::fs::remove_file(&part).await;
+                            acc = Err(e);
+                        }
                         Ok(()) => {
                             if tokio::fs::rename(&part, &joined).await.is_ok() {
                                 // The per-segment files were a means to an end -
@@ -1411,29 +1646,45 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
             } else {
                 let part = target.with_extension(format!("{ext}.part"));
                 let mut args: Vec<String> = vec![
-                    "-hide_banner".into(), "-nostdin".into(), "-y".into(),
+                    "-hide_banner".into(),
+                    "-nostdin".into(),
+                    "-y".into(),
                     // Each concat piece restarts its timestamps, so without
                     // regenerated PTS the muxer sees them go backwards at every
                     // join. That produces a file which plays, but stutters or
                     // desyncs at the cuts in stricter players.
-                    "-fflags".into(), "+genpts".into(),
-                    "-f".into(), "concat".into(),
-                    "-safe".into(), "0".into(),
-                    "-i".into(), list.to_string_lossy().to_string(),
-                    "-c".into(), "copy".into(),
-                    "-avoid_negative_ts".into(), "make_zero".into(),
-                    "-max_interleave_delta".into(), "0".into(),
-                    "-muxdelay".into(), "0".into(),
-                    "-muxpreload".into(), "0".into(),
+                    "-fflags".into(),
+                    "+genpts".into(),
+                    "-f".into(),
+                    "concat".into(),
+                    "-safe".into(),
+                    "0".into(),
+                    "-i".into(),
+                    list.to_string_lossy().to_string(),
+                    "-c".into(),
+                    "copy".into(),
+                    "-avoid_negative_ts".into(),
+                    "make_zero".into(),
+                    "-max_interleave_delta".into(),
+                    "0".into(),
+                    "-muxdelay".into(),
+                    "0".into(),
+                    "-muxpreload".into(),
+                    "0".into(),
                 ];
                 args.extend(repair.iter().cloned());
-                if let Some(f) = bsf { args.push("-bsf:a".into()); args.push(f.into()); }
+                if let Some(f) = bsf {
+                    args.push("-bsf:a".into());
+                    args.push(f.into());
+                }
                 if matches!(ext.as_str(), "mp4" | "m4v" | "mov") {
                     args.push("-movflags".into());
                     args.push("+faststart".into());
                 }
-                args.push("-f".into()); args.push(muxer_for(&ext).into());
-                args.push("-progress".into()); args.push("pipe:1".into());
+                args.push("-f".into());
+                args.push(muxer_for(&ext).into());
+                args.push("-progress".into());
+                args.push("pipe:1".into());
                 args.push("-nostats".into());
                 args.push(part.to_string_lossy().to_string());
 
@@ -1446,10 +1697,16 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
                 let r = run_ffmpeg(&jobs, &id, args, 0.0, 1.0, total).await;
                 let _ = tokio::fs::remove_file(&list).await;
                 match r {
-                    Err(e) => { let _ = tokio::fs::remove_file(&part).await; Err(e) }
+                    Err(e) => {
+                        let _ = tokio::fs::remove_file(&part).await;
+                        Err(e)
+                    }
                     Ok(()) => match tokio::fs::rename(&part, &target).await {
                         Err(_) => Err(format!("cannot finalise {}", target.display())),
-                        Ok(()) => { outputs.push(target.to_string_lossy().to_string()); Ok(()) }
+                        Ok(()) => {
+                            outputs.push(target.to_string_lossy().to_string());
+                            Ok(())
+                        }
                     },
                 }
             }
@@ -1464,10 +1721,15 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
             } else {
                 let mut known = known.clone();
                 known.extend(outputs.iter().cloned());
-                jobs.log(&id, "error", format!("failed: {}", scrub(&e, &known))).await;
+                jobs.log(&id, "error", format!("failed: {}", scrub(&e, &known)))
+                    .await;
             }
             jobs.set(&id, |j| {
-                j.status = if cancelled { "cancelled".into() } else { "failed".into() };
+                j.status = if cancelled {
+                    "cancelled".into()
+                } else {
+                    "failed".into()
+                };
                 j.message = e;
                 j.finished_at = now();
                 j.outputs = outputs.clone();
@@ -1487,12 +1749,21 @@ async fn run_export(st: AppState, id: String, req: ExportRequest) {
             };
             tracing::info!(
                 "export {id} finished: {} file(s), {:.1}s, verify {}",
-                outputs.len(), total, if ok { "ok" } else { "FAILED" }
+                outputs.len(),
+                total,
+                if ok { "ok" } else { "FAILED" }
             );
             jobs.log(
                 &id,
                 if ok { "info" } else { "error" },
-                format!("verification: {}", if ok { format!("ok, output is {detail}") } else { detail.clone() }),
+                format!(
+                    "verification: {}",
+                    if ok {
+                        format!("ok, output is {detail}")
+                    } else {
+                        detail.clone()
+                    }
+                ),
             )
             .await;
             jobs.log(
@@ -1567,7 +1838,9 @@ pub async fn start_export(
         return Err(ApiError::Bad("no segments to export".into()));
     }
     if req.output_dir.trim().is_empty() {
-        return Err(ApiError::Bad("no output folder set - Settings → Export destination".into()));
+        return Err(ApiError::Bad(
+            "no output folder set - Settings → Export destination".into(),
+        ));
     }
 
     // A ceiling on the queue itself, not just on what runs.
@@ -1602,7 +1875,11 @@ pub async fn start_export(
                 "queued: export, mode {}, {} segment(s){}",
                 req.mode,
                 req.segments.len(),
-                if req.exact { ", frame-exact requested" } else { "" }
+                if req.exact {
+                    ", frame-exact requested"
+                } else {
+                    ""
+                }
             ),
         )
         .await;
@@ -1624,7 +1901,9 @@ pub async fn start_export(
             .is_err()
         {
             tracing::error!("export {id2} panicked; releasing its slot");
-            st2.jobs.log(&id2, "error", "failed: the export task crashed").await;
+            st2.jobs
+                .log(&id2, "error", "failed: the export task crashed")
+                .await;
             st2.jobs
                 .set(&id2, |j| {
                     j.status = "failed".into();
@@ -1648,10 +1927,7 @@ pub struct JobsQuery {
     history: Option<i64>,
 }
 
-pub async fn list_jobs(
-    State(st): State<AppState>,
-    Query(q): Query<JobsQuery>,
-) -> Json<Vec<Job>> {
+pub async fn list_jobs(State(st): State<AppState>, Query(q): Query<JobsQuery>) -> Json<Vec<Job>> {
     // Every queued and running job, plus the newest 50 finished ones. A flat
     // "newest 50" cut the OLDEST off first, and in a queue the oldest are the
     // ones running: a batch of more than 50 hid the job in progress, so no
@@ -1671,7 +1947,7 @@ pub async fn list_jobs(
         let have: std::collections::HashSet<String> = v.iter().map(|j| j.id.clone()).collect();
         v.extend(saved.into_iter().filter(|j| !have.contains(&j.id)));
         // `seq` restarts at 1 with the process, so time comes first.
-        v.sort_by(|a, b| (b.started_at, b.seq).cmp(&(a.started_at, a.seq)));
+        v.sort_by_key(|j| std::cmp::Reverse((j.started_at, j.seq)));
         let mut finished = 0;
         v.retain(|j| {
             if db::is_unfinished(&j.status) {
@@ -1685,7 +1961,7 @@ pub async fn list_jobs(
 
     // Newest first, by queue position: `started_at` is whole seconds, so a
     // batch posted in one second came back in hash-map order.
-    v.sort_by(|a, b| b.seq.cmp(&a.seq));
+    v.sort_by_key(|j| std::cmp::Reverse(j.seq));
     let mut finished = 0;
     v.retain(|j| {
         if j.status == "running" || j.status == "queued" {
@@ -1780,7 +2056,9 @@ fn repaired_path(src: &Path) -> Option<PathBuf> {
 /// job in this process are eligible, so the worst case after a restart is a
 /// leftover file - never a lost one.
 async fn drop_repair_for(st: &AppState, src: &Path) {
-    let Some(target) = repaired_path(src) else { return };
+    let Some(target) = repaired_path(src) else {
+        return;
+    };
     {
         let mut reg = st.repairs.write().await;
         if !reg.remove(&target) {
@@ -1791,7 +2069,10 @@ async fn drop_repair_for(st: &AppState, src: &Path) {
         Ok(()) => tracing::info!("removed a repaired preview copy"),
         // Already gone, or the share went away. Either way the registry entry
         // is spent and there is nothing for the caller to do about it.
-        Err(e) => tracing::warn!("could not remove a repaired preview copy (kind: {:?})", e.kind()),
+        Err(e) => tracing::warn!(
+            "could not remove a repaired preview copy (kind: {:?})",
+            e.kind()
+        ),
     }
 }
 
@@ -1821,7 +2102,8 @@ async fn run_repair(st: AppState, id: String, req: RepairRequest) {
         async move {
             // msg can carry paths; it goes to the job row and job log, not here.
             tracing::warn!("repair {id} failed");
-            jobs.log(&id, "error", format!("failed: {}", scrub(&msg, &known))).await;
+            jobs.log(&id, "error", format!("failed: {}", scrub(&msg, &known)))
+                .await;
             jobs.set(&id, |j| {
                 j.status = "failed".into();
                 j.message = msg;
@@ -1875,27 +2157,40 @@ async fn run_repair(st: AppState, id: String, req: RepairRequest) {
 
     let part = target.with_extension(format!("{ext}.part"));
     let mut args: Vec<String> = vec![
-        "-hide_banner".into(), "-nostdin".into(), "-y".into(),
-        "-i".into(), src.to_string_lossy().to_string(),
+        "-hide_banner".into(),
+        "-nostdin".into(),
+        "-y".into(),
+        "-i".into(),
+        src.to_string_lossy().to_string(),
         // Named streams rather than `-map 0`: timecode and data tracks that
         // some cameras leave behind cannot be muxed into MP4 and would fail the
         // whole job. The `?` makes each one optional.
-        "-map".into(), "0:v?".into(),
-        "-map".into(), "0:a?".into(),
-        "-map".into(), "0:s?".into(),
-        "-map_metadata".into(), "0".into(),
+        "-map".into(),
+        "0:v?".into(),
+        "-map".into(),
+        "0:a?".into(),
+        "-map".into(),
+        "0:s?".into(),
+        "-map_metadata".into(),
+        "0".into(),
         // Copy everything, then override audio alone. Video is never touched.
-        "-c".into(), "copy".into(),
-        "-c:a".into(), "aac".into(),
-        "-b:a".into(), format!("{kbps}k"),
-        "-af".into(), "aresample=async=1:min_hard_comp=0.100:first_pts=0".into(),
+        "-c".into(),
+        "copy".into(),
+        "-c:a".into(),
+        "aac".into(),
+        "-b:a".into(),
+        format!("{kbps}k"),
+        "-af".into(),
+        "aresample=async=1:min_hard_comp=0.100:first_pts=0".into(),
     ];
     if matches!(ext.as_str(), "mp4" | "m4v" | "mov") {
         args.push("-movflags".into());
         args.push("+faststart".into());
     }
-    args.push("-f".into()); args.push(muxer_for(&ext).into());
-    args.push("-progress".into()); args.push("pipe:1".into());
+    args.push("-f".into());
+    args.push(muxer_for(&ext).into());
+    args.push("-progress".into());
+    args.push("pipe:1".into());
     args.push("-nostats".into());
     args.push(part.to_string_lossy().to_string());
 
@@ -1906,10 +2201,15 @@ async fn run_repair(st: AppState, id: String, req: RepairRequest) {
             if cancelled {
                 jobs.log(&id, "warn", "cancelled").await;
             } else {
-                jobs.log(&id, "error", format!("failed: {}", scrub(&e, &known))).await;
+                jobs.log(&id, "error", format!("failed: {}", scrub(&e, &known)))
+                    .await;
             }
             jobs.set(&id, |j| {
-                j.status = if cancelled { "cancelled".into() } else { "failed".into() };
+                j.status = if cancelled {
+                    "cancelled".into()
+                } else {
+                    "failed".into()
+                };
                 j.message = e;
                 j.finished_at = now();
             })
@@ -1939,7 +2239,14 @@ async fn run_repair(st: AppState, id: String, req: RepairRequest) {
             jobs.log(
                 &id,
                 if ok { "info" } else { "error" },
-                format!("verification: {}", if ok { format!("ok, output is {detail}") } else { detail.clone() }),
+                format!(
+                    "verification: {}",
+                    if ok {
+                        format!("ok, output is {detail}")
+                    } else {
+                        detail.clone()
+                    }
+                ),
             )
             .await;
             jobs.log(
@@ -1954,7 +2261,11 @@ async fn run_repair(st: AppState, id: String, req: RepairRequest) {
             jobs.log(
                 &id,
                 if ok { "info" } else { "error" },
-                if ok { "done: repaired copy written" } else { "failed: the repaired copy did not pass verification" },
+                if ok {
+                    "done: repaired copy written"
+                } else {
+                    "failed: the repaired copy did not pass verification"
+                },
             )
             .await;
             jobs.set(&id, |j| {
@@ -2035,9 +2346,14 @@ pub async fn start_repair(
         }
         let st3 = st2.clone();
         let id3 = id2.clone();
-        if tokio::spawn(async move { run_repair(st3, id3, req).await }).await.is_err() {
+        if tokio::spawn(async move { run_repair(st3, id3, req).await })
+            .await
+            .is_err()
+        {
             tracing::error!("repair {id2} panicked; releasing its slot");
-            st2.jobs.log(&id2, "error", "failed: the repair task crashed").await;
+            st2.jobs
+                .log(&id2, "error", "failed: the repair task crashed")
+                .await;
             st2.jobs
                 .set(&id2, |j| {
                     j.status = "failed".into();
@@ -2072,12 +2388,21 @@ mod tests {
             "/mnt/media/Holiday 2025/clip one.mp4".to_string(),
             "concat:/mnt/out/.s/p0000.ts|/mnt/out/.s/p0001.ts".to_string(),
         ];
-        let l = scrub("Input #0, mov,mp4, from '/mnt/media/Holiday 2025/clip one.mp4':", &known);
-        assert!(!l.contains("Holiday") && !l.contains("clip") && !l.contains("/mnt"), "{l}");
+        let l = scrub(
+            "Input #0, mov,mp4, from '/mnt/media/Holiday 2025/clip one.mp4':",
+            &known,
+        );
+        assert!(
+            !l.contains("Holiday") && !l.contains("clip") && !l.contains("/mnt"),
+            "{l}"
+        );
         let l = scrub("Opening 'p0000.ts' for reading", &known);
         assert!(!l.contains("p0000"), "{l}");
         let l = scrub("/some/other/place/secret.mkv: Invalid data found", &known);
-        assert!(!l.contains("secret") && l.contains("Invalid data found"), "{l}");
+        assert!(
+            !l.contains("secret") && l.contains("Invalid data found"),
+            "{l}"
+        );
         let l = scrub("C:\\Users\\me\\v.mp4: error", &known);
         assert!(!l.contains("v.mp4"), "{l}");
         // The folder was replaced, the name after it must go too.
@@ -2088,7 +2413,8 @@ mod tests {
 
     #[test]
     fn scrub_leaves_ffmpegs_own_slashes_alone() {
-        let l = "Stream #0:1: Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 128 kb/s";
+        let l =
+            "Stream #0:1: Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 128 kb/s";
         assert_eq!(scrub(l, &[]), l);
         assert_eq!(scrub("Conversion failed!", &[]), "Conversion failed!");
     }
@@ -2099,12 +2425,20 @@ mod tests {
         let k = persist_key(&j);
         j.progress = 0.5;
         j.message = "waiting - 2 ahead".into();
-        assert_eq!(persist_key(&j), k, "progress and chatter must not cost a write");
+        assert_eq!(
+            persist_key(&j),
+            k,
+            "progress and chatter must not cost a write"
+        );
         j.status = "done".into();
         assert_ne!(persist_key(&j), k);
         let done = persist_key(&j);
         j.message = "2 file(s) written".into();
-        assert_ne!(persist_key(&j), done, "the outcome message is saved once the job ends");
+        assert_ne!(
+            persist_key(&j),
+            done,
+            "the outcome message is saved once the job ends"
+        );
     }
 
     /// The bug that started this: a failed ffmpeg shows only `Conversion
@@ -2137,10 +2471,14 @@ mod tests {
         jobs.map.write().await.insert("f-1".into(), job.clone());
         jobs.persist(job).await;
 
-        let args: Vec<String> = ["-i", "/mnt/secret share/film.mp4", "/mnt/out/film_cut.mp4.part"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        let args: Vec<String> = [
+            "-i",
+            "/mnt/secret share/film.mp4",
+            "/mnt/out/film_cut.mp4.part",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         let r = run_ffmpeg(&jobs, "f-1", args, 0.0, 1.0, 10.0).await;
         std::env::set_var("PATH", old);
         let _ = std::fs::remove_dir_all(&dir);
@@ -2148,13 +2486,25 @@ mod tests {
         assert_eq!(r.unwrap_err(), "Conversion failed!");
         let lines = jobs.db.call(|c| db::job_log_list(c, "f-1")).await.unwrap();
         let text: Vec<&str> = lines.iter().map(|l| l.msg.as_str()).collect();
-        assert!(text.iter().any(|l| l.contains("Error submitting a packet to the muxer: Invalid argument")), "{text:?}");
+        assert!(
+            text.iter()
+                .any(|l| l.contains("Error submitting a packet to the muxer: Invalid argument")),
+            "{text:?}"
+        );
         assert!(text.iter().any(|l| l.contains("Conversion failed!")));
         assert!(lines.iter().all(|l| l.level == "error"));
         let all = text.join("\n");
-        assert!(!all.contains("secret") && !all.contains("film") && !all.contains("/mnt"), "{all}");
+        assert!(
+            !all.contains("secret") && !all.contains("film") && !all.contains("/mnt"),
+            "{all}"
+        );
         // The partial output was recorded in the row, ready for recovery.
-        let row = jobs.db.call(|c| db::job_get(c, "f-1")).await.unwrap().unwrap();
+        let row = jobs
+            .db
+            .call(|c| db::job_get(c, "f-1"))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(row.parts, ["/mnt/out/film_cut.mp4.part"]);
     }
 
@@ -2165,7 +2515,12 @@ mod tests {
         jobs.map.write().await.insert("e-1".into(), job.clone());
         jobs.persist(job).await;
         jobs.note_part("e-1", "/o/x.mp4.part".into()).await;
-        let row = jobs.db.call(|c| db::job_get(c, "e-1")).await.unwrap().unwrap();
+        let row = jobs
+            .db
+            .call(|c| db::job_get(c, "e-1"))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(row.parts.len(), 1);
         jobs.set("e-1", |j| {
             j.status = "failed".into();
@@ -2173,7 +2528,12 @@ mod tests {
             j.finished_at = now();
         })
         .await;
-        let row = jobs.db.call(|c| db::job_get(c, "e-1")).await.unwrap().unwrap();
+        let row = jobs
+            .db
+            .call(|c| db::job_get(c, "e-1"))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(row.status, "failed");
         assert_eq!(row.message, "boom");
         assert!(row.parts.is_empty());

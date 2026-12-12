@@ -27,7 +27,7 @@ const fmt = (t: number) => {
 
 export default function Scrubber({
   path, duration, current, keyframes, sprites, onSeek,
-  indexing = false, loadedForEditing = false, peaks,
+  indexing = false, peaks,
 }: {
   path: string
   duration: number

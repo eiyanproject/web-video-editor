@@ -18,4 +18,6 @@ COPY --from=build /app/dist /usr/share/nginx/html
 COPY entrypoint.sh /docker-entrypoint-veditor.sh
 RUN chmod +x /docker-entrypoint-veditor.sh
 EXPOSE 80 443 8081
+# Runs as root on purpose: nginx binds 80/443 and the entrypoint writes the config, htpasswd and certs; nginx's workers drop to the nginx user.
+# nosemgrep: dockerfile.security.missing-user-entrypoint.missing-user-entrypoint
 ENTRYPOINT ["/docker-entrypoint-veditor.sh"]

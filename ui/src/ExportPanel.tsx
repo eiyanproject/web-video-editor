@@ -228,7 +228,7 @@ export default function ExportPanel({
       {/* Where the cuts will actually land once snapped to keyframes. */}
       {!!active?.snapped?.length && (
         <div className="border-t border-white/10 px-3 py-1 text-[10px] text-white/35">
-          snapped to keyframes: {active.snapped.map((s, i) =>
+          snapped to keyframes: {active.snapped.map((s) =>
             `${tc(s.actual_start)}–${tc(s.actual_end)}`).join(' · ')}
         </div>
       )}

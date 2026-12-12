@@ -442,7 +442,18 @@ docker compose -f docker-compose.dev.yml up      # UI on 5273, API on 8180
 ```
 
 Source is bind-mounted; no toolchain on the host. Unit tests: `cd api && cargo test`
-(needs a C compiler, for bundled SQLite) and `cd ui && npm test`. Two environment quirks on Windows
+(needs a C compiler, for bundled SQLite) and `cd ui && npm test`.
+
+**CI.** `.github/workflows/ci.yml` runs the shared homelab checks on every push and pull
+request, on the homelab runner: for `api/` rustfmt, clippy with warnings as errors, the
+tests with a line-coverage gate (18%, today's number rounded down - raise it as tests
+grow), `cargo audit` and Semgrep; for `ui/` eslint (`ui/eslint.config.js`: `any` and
+missing hook dependencies are warnings only), `tsc -b`, the build, `npm test`,
+`npm audit` and Semgrep. `mutation.yml` (cargo-mutants over `api/`) runs only by hand,
+from the Actions tab. The three Dockerfiles carry a `nosemgrep` marker for running as
+root, with the reason beside it.
+
+Two environment quirks on Windows
 hosts: Vite's module cache lives in the `node_modules` volume and survives restarts, and
 bind mounts do not deliver inotify events. If the UI looks stale after an edit:
 

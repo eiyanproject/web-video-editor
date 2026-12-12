@@ -11,7 +11,7 @@ const tc = (t: number) => {
 }
 
 export default function SegmentList({
-  segs, duration, keyframes, fps, selectedId,
+  segs, keyframes, fps, selectedId,
   onSelect, onToggle, onSeek, onMerge,
 }: {
   segs: Segment[]

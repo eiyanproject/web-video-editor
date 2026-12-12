@@ -238,8 +238,18 @@ pub fn jobs_finished(c: &Connection, limit: i64) -> rusqlite::Result<Vec<Job>> {
 
 /// Appends lines to one job's log, up to `JOB_LOG_LINES_MAX`. Lines are
 /// clipped, and the caller is responsible for them carrying no file names.
-pub fn job_log_add(c: &Connection, id: &str, ts: u64, level: &str, lines: &[String]) -> rusqlite::Result<()> {
-    let have: i64 = c.query_row("SELECT COUNT(*) FROM job_log WHERE job_id = ?1", [id], |r| r.get(0))?;
+pub fn job_log_add(
+    c: &Connection,
+    id: &str,
+    ts: u64,
+    level: &str,
+    lines: &[String],
+) -> rusqlite::Result<()> {
+    let have: i64 = c.query_row(
+        "SELECT COUNT(*) FROM job_log WHERE job_id = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
     let room = (JOB_LOG_LINES_MAX - have).max(0) as usize;
     for l in lines.iter().take(room) {
         let msg: String = l.chars().take(JOB_LOG_LINE_CHARS).collect();
@@ -277,7 +287,10 @@ pub fn jobs_prune(c: &Connection, now: u64) -> rusqlite::Result<()> {
            AND id NOT IN (SELECT id FROM jobs ORDER BY started_at DESC, seq DESC LIMIT ?1)",
         [JOB_HISTORY_MAX],
     )?;
-    c.execute("DELETE FROM job_log WHERE job_id NOT IN (SELECT id FROM jobs)", [])?;
+    c.execute(
+        "DELETE FROM job_log WHERE job_id NOT IN (SELECT id FROM jobs)",
+        [],
+    )?;
     Ok(())
 }
 
@@ -324,7 +337,9 @@ pub fn jobs_recover(c: &Connection, now: u64) -> rusqlite::Result<Recovered> {
         j.parts.clear();
         job_save(c, &j)?;
 
-        let mut lines = vec![format!("interrupted: the server stopped while this job was {was}")];
+        let mut lines = vec![format!(
+            "interrupted: the server stopped while this job was {was}"
+        )];
         if removed > 0 {
             lines.push(format!("removed {removed} unfinished output file(s)"));
         }
@@ -440,7 +455,11 @@ mod tests {
     fn job(id: &str, status: &str, started: u64) -> Job {
         let mut j = Job::new_for_test(id, status);
         j.started_at = started;
-        j.finished_at = if db_unfinished(status) { 0 } else { started + 5 };
+        j.finished_at = if db_unfinished(status) {
+            0
+        } else {
+            started + 5
+        };
         j
     }
 
@@ -462,9 +481,13 @@ mod tests {
         )
         .unwrap();
         migrate(&c).unwrap();
-        let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        let v: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(v, 2);
-        let n: i64 = c.query_row("SELECT COUNT(*) FROM edits", [], |r| r.get(0)).unwrap();
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM edits", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(n, 1);
         c.execute("SELECT COUNT(*) FROM jobs", []).ok();
         job_save(&c, &job("x", "done", 10)).unwrap();
@@ -509,7 +532,10 @@ mod tests {
 
         let many: Vec<String> = (0..JOB_LOG_LINES_MAX + 20).map(|i| i.to_string()).collect();
         job_log_add(&c, "a", 3, "info", &many).unwrap();
-        assert_eq!(job_log_list(&c, "a").unwrap().len() as i64, JOB_LOG_LINES_MAX);
+        assert_eq!(
+            job_log_list(&c, "a").unwrap().len() as i64,
+            JOB_LOG_LINES_MAX
+        );
         // Another job is unaffected by the first one being full.
         job_log_add(&c, "b", 3, "info", &["hi".into()]).unwrap();
         assert_eq!(job_log_list(&c, "b").unwrap().len(), 1);
@@ -536,7 +562,9 @@ mod tests {
         assert!(job_log_list(&c, "old").unwrap().is_empty());
         assert!(job_get(&c, "stuck").unwrap().is_some());
         let kept: i64 = c
-            .query_row("SELECT COUNT(*) FROM jobs WHERE status = 'done'", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM jobs WHERE status = 'done'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert!(kept <= JOB_HISTORY_MAX, "kept {kept}");
         // The newest survive, the oldest of the recent ones do not.
@@ -558,7 +586,10 @@ mod tests {
         }
         let c = mem();
         let mut running = job("r", "running", 10);
-        running.parts = vec![mine.to_string_lossy().into(), not_a_part.to_string_lossy().into()];
+        running.parts = vec![
+            mine.to_string_lossy().into(),
+            not_a_part.to_string_lossy().into(),
+        ];
         job_save(&c, &running).unwrap();
         job_save(&c, &job("q", "queued", 11)).unwrap();
         let mut done = job("d", "done", 5);
@@ -566,11 +597,20 @@ mod tests {
         job_save(&c, &done).unwrap();
 
         let r = jobs_recover(&c, 99).unwrap();
-        assert_eq!(r, Recovered { jobs: 2, parts_removed: 1 });
+        assert_eq!(
+            r,
+            Recovered {
+                jobs: 2,
+                parts_removed: 1
+            }
+        );
         assert!(!mine.exists(), "the recorded .part must go");
         assert!(theirs.exists(), "a .part nobody recorded must stay");
         assert!(finished.exists(), "finished output must stay");
-        assert!(not_a_part.exists(), "only paths ending .part are ever deleted");
+        assert!(
+            not_a_part.exists(),
+            "only paths ending .part are ever deleted"
+        );
 
         for id in ["r", "q"] {
             let j = job_get(&c, id).unwrap().unwrap();
@@ -595,7 +635,13 @@ mod tests {
         j.parts = vec!["/definitely/not/there.mp4.part".into()];
         job_save(&c, &j).unwrap();
         let r = jobs_recover(&c, 99).unwrap();
-        assert_eq!(r, Recovered { jobs: 1, parts_removed: 0 });
+        assert_eq!(
+            r,
+            Recovered {
+                jobs: 1,
+                parts_removed: 0
+            }
+        );
     }
 
     #[test]
@@ -605,7 +651,11 @@ mod tests {
         job_save(&c, &job("b", "failed", 3)).unwrap();
         job_save(&c, &job("c", "running", 4)).unwrap();
         job_save(&c, &job("d", "interrupted", 2)).unwrap();
-        let ids: Vec<String> = jobs_finished(&c, 10).unwrap().into_iter().map(|j| j.id).collect();
+        let ids: Vec<String> = jobs_finished(&c, 10)
+            .unwrap()
+            .into_iter()
+            .map(|j| j.id)
+            .collect();
         assert_eq!(ids, ["b", "d", "a"]);
         assert_eq!(jobs_finished(&c, 1).unwrap().len(), 1);
         assert!(jobs_finished(&c, 0).unwrap().is_empty());

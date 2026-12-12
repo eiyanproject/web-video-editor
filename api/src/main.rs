@@ -262,20 +262,30 @@ impl LogBuffer {
             },
             Err(_) => return,
         };
-        if std::fs::metadata(&path).map(|m| m.len() > LOG_FILE_MAX).unwrap_or(false) {
+        if std::fs::metadata(&path)
+            .map(|m| m.len() > LOG_FILE_MAX)
+            .unwrap_or(false)
+        {
             // One generation back, then start clean. Two files, bounded total.
             let _ = std::fs::rename(&path, path.with_extension("jsonl.1"));
         }
         if let Ok(line) = serde_json::to_string(e) {
             use std::io::Write;
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
                 let _ = writeln!(f, "{line}");
             }
         }
     }
 
     fn snapshot(&self) -> Vec<LogEntry> {
-        self.mem.lock().map(|b| b.iter().cloned().collect()).unwrap_or_default()
+        self.mem
+            .lock()
+            .map(|b| b.iter().cloned().collect())
+            .unwrap_or_default()
     }
 
     fn clear(&self) {
@@ -329,14 +339,23 @@ fn rfc3339(secs: u64) -> String {
     let y = if m <= 2 { y + 1 } else { y };
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        y, m, d, tod / 3600, (tod % 3600) / 60, tod % 60
+        y,
+        m,
+        d,
+        tod / 3600,
+        (tod % 3600) / 60,
+        tod % 60
     )
 }
 
 struct CaptureLayer(LogBuffer);
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CaptureLayer {
-    fn on_event(&self, event: &tracing::Event<'_>, _ctx: tracing_subscriber::layer::Context<'_, S>) {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
         let mut v = MsgVisitor(String::new());
         event.record(&mut v);
         let md = event.metadata();
@@ -472,7 +491,9 @@ async fn save_settings(path: &Path, s: &Settings) -> Result<(), String> {
         let _ = tokio::fs::create_dir_all(dir).await;
     }
     let json = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
-    tokio::fs::write(path, json).await.map_err(|e| e.to_string())?;
+    tokio::fs::write(path, json)
+        .await
+        .map_err(|e| e.to_string())?;
     // Credentials live in here, so keep it owner-only.
     #[cfg(unix)]
     {
@@ -532,7 +553,9 @@ pub async fn to_real_path(st: &AppState, root: &str, rel: &str) -> Result<PathBu
             if s.allow_any_path || s.roots.iter().any(|r| c.starts_with(&r.path)) {
                 return Ok(c);
             }
-            return Err(ApiError::Bad("path is outside every configured root".into()));
+            return Err(ApiError::Bad(
+                "path is outside every configured root".into(),
+            ));
         }
     }
 
@@ -569,10 +592,10 @@ pub async fn to_real_path(st: &AppState, root: &str, rel: &str) -> Result<PathBu
 const SYSTEM_DIRS: &[&str] = &[
     "$recycle.bin",
     "system volume information",
-    "#recycle",          // Synology
-    "@eadir",            // Synology thumbnails
-    "#snapshot",         // NetApp / QNAP
-    ".@__thumb",         // QNAP
+    "#recycle",  // Synology
+    "@eadir",    // Synology thumbnails
+    "#snapshot", // NetApp / QNAP
+    ".@__thumb", // QNAP
     "lost+found",
     "$winreagent",
     "recycler",
@@ -700,7 +723,10 @@ async fn browse(
         } else if md.len() == 0 {
             Some("file is empty (0 bytes)".to_string())
         } else if md.len() < 1024 {
-            Some(format!("suspiciously small ({} bytes) - likely truncated", md.len()))
+            Some(format!(
+                "suspiciously small ({} bytes) - likely truncated",
+                md.len()
+            ))
         } else {
             None
         };
@@ -974,12 +1000,20 @@ async fn put_settings(
         if u.clear_default_password.unwrap_or(false) {
             s.default_password.clear();
         }
-        if let Some(v) = u.autosave_edits { s.autosave_edits = v; }
-        if let Some(v) = u.waveform_auto { s.waveform_auto = v; }
+        if let Some(v) = u.autosave_edits {
+            s.autosave_edits = v;
+        }
+        if let Some(v) = u.waveform_auto {
+            s.waveform_auto = v;
+        }
         // Clamped here as well as in the UI: a 0 posted by anything else would
         // stall the queue forever, since no job could ever claim a slot.
-        if let Some(v) = u.max_parallel_jobs { s.max_parallel_jobs = v.clamp(1, 8); }
-        if let Some(v) = u.max_parallel_analysis { s.max_parallel_analysis = v.clamp(1, 8); }
+        if let Some(v) = u.max_parallel_jobs {
+            s.max_parallel_jobs = v.clamp(1, 8);
+        }
+        if let Some(v) = u.max_parallel_analysis {
+            s.max_parallel_analysis = v.clamp(1, 8);
+        }
     }
     let s = st.settings.read().await.clone();
     save_settings(&st.config_path, &s)
@@ -1020,7 +1054,8 @@ async fn smb_mount_inner(c: &SmbCfg) -> Result<String, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = tokio::fs::set_permissions(&cred_path, std::fs::Permissions::from_mode(0o600)).await;
+        let _ =
+            tokio::fs::set_permissions(&cred_path, std::fs::Permissions::from_mode(0o600)).await;
     }
 
     let mut opts = format!("credentials={cred_path},iocharset=utf8,uid=0,gid=0");
@@ -1043,15 +1078,19 @@ async fn smb_mount_inner(c: &SmbCfg) -> Result<String, String> {
         Ok(o) if o.status.success() => Ok(format!("mounted {} at {mp}", c.normalised_address())),
         Ok(o) => {
             let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            Err(if err.contains("not permitted") || err.contains("must be superuser") {
-                format!("{err}\n\nThe container needs CAP_SYS_ADMIN to mount CIFS. Add `cap_add: [SYS_ADMIN]` to the api service (already set in docker-compose.dev.yml) and note that an unprivileged Proxmox LXC cannot mount CIFS internally - mount on the host there and add it as a plain root instead.")
-            } else if err.is_empty() {
-                "mount failed with no message".into()
-            } else {
-                err
-            })
+            Err(
+                if err.contains("not permitted") || err.contains("must be superuser") {
+                    format!("{err}\n\nThe container needs CAP_SYS_ADMIN to mount CIFS. Add `cap_add: [SYS_ADMIN]` to the api service (already set in docker-compose.dev.yml) and note that an unprivileged Proxmox LXC cannot mount CIFS internally - mount on the host there and add it as a plain root instead.")
+                } else if err.is_empty() {
+                    "mount failed with no message".into()
+                } else {
+                    err
+                },
+            )
         }
-        Err(e) => Err(format!("could not run mount: {e}. Is cifs-utils installed?")),
+        Err(e) => Err(format!(
+            "could not run mount: {e}. Is cifs-utils installed?"
+        )),
     }
 }
 
@@ -1061,7 +1100,10 @@ async fn smb_mount(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let cfg = {
         let s = st.settings.read().await;
-        s.smb.iter().find(|c| c.name == a.name).map(|c| s.with_defaults(c))
+        s.smb
+            .iter()
+            .find(|c| c.name == a.name)
+            .map(|c| s.with_defaults(c))
     }
     .ok_or_else(|| ApiError::Bad(format!("no share named {:?}", a.name)))?;
 
@@ -1086,7 +1128,9 @@ async fn smb_mount_all(State(st): State<AppState>) -> Json<serde_json::Value> {
     for c in shares {
         match attempt_mount(&st, &c).await {
             Ok(m) => results.push(serde_json::json!({ "name": c.name, "ok": true, "message": m })),
-            Err(e) => results.push(serde_json::json!({ "name": c.name, "ok": false, "message": e })),
+            Err(e) => {
+                results.push(serde_json::json!({ "name": c.name, "ok": false, "message": e }))
+            }
         }
     }
     Json(serde_json::json!({ "results": results }))
@@ -1126,11 +1170,21 @@ async fn attempt_mount(st: &AppState, c: &SmbCfg) -> Result<String, String> {
     let state = match &res {
         Ok(m) => {
             tracing::info!("share {}: {m}", c.name);
-            ShareState { online: true, error: String::new(), checked_at: now_secs(), ever_checked: true }
+            ShareState {
+                online: true,
+                error: String::new(),
+                checked_at: now_secs(),
+                ever_checked: true,
+            }
         }
         Err(e) => {
             tracing::warn!("share {} is offline: {e}", c.name);
-            ShareState { online: false, error: e.clone(), checked_at: now_secs(), ever_checked: true }
+            ShareState {
+                online: false,
+                error: e.clone(),
+                checked_at: now_secs(),
+                ever_checked: true,
+            }
         }
     };
     st.status.write().await.insert(c.name.clone(), state);
@@ -1139,7 +1193,11 @@ async fn attempt_mount(st: &AppState, c: &SmbCfg) -> Result<String, String> {
         let mut s = st.settings.write().await;
         let mp = c.effective_mountpoint();
         if !s.roots.iter().any(|r| r.path == mp) {
-            s.roots.push(RootCfg { name: c.name.clone(), path: mp, writable: !c.read_only });
+            s.roots.push(RootCfg {
+                name: c.name.clone(),
+                path: mp,
+                writable: !c.read_only,
+            });
         }
         let snapshot = s.clone();
         drop(s);
@@ -1168,7 +1226,9 @@ async fn smb_unmount(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     if out.status.success() {
-        Ok(Json(serde_json::json!({ "ok": true, "message": format!("unmounted {mp}") })))
+        Ok(Json(
+            serde_json::json!({ "ok": true, "message": format!("unmounted {mp}") }),
+        ))
     } else {
         Err(ApiError::Bad(
             String::from_utf8_lossy(&out.stderr).trim().to_string(),
@@ -1234,10 +1294,7 @@ struct PathCheck {
 /// Verifies an export destination before anything is written to it. Existence
 /// is not enough - a read-only share looks like a perfectly good folder right
 /// up until the export fails at the last step.
-async fn check_path(
-    State(_st): State<AppState>,
-    Json(q): Json<CheckPath>,
-) -> Json<PathCheck> {
+async fn check_path(State(_st): State<AppState>, Json(q): Json<CheckPath>) -> Json<PathCheck> {
     let p = PathBuf::from(q.path.trim().trim_matches('"').replace('\\', "/"));
     let exists = p.exists();
     let is_dir = p.is_dir();
@@ -1251,7 +1308,9 @@ async fn check_path(
         }
     }
 
-    let mounts = tokio::fs::read_to_string("/proc/mounts").await.unwrap_or_default();
+    let mounts = tokio::fs::read_to_string("/proc/mounts")
+        .await
+        .unwrap_or_default();
     let on_mount = mounts.lines().any(|l| {
         let mut it = l.split_whitespace();
         it.next();
@@ -1272,7 +1331,13 @@ async fn check_path(
         "Writable — but this is inside the container, not on a share. Anything written here is lost when the container is rebuilt.".into()
     };
 
-    Json(PathCheck { exists, is_dir, writable, on_mount, message })
+    Json(PathCheck {
+        exists,
+        is_dir,
+        writable,
+        on_mount,
+        message,
+    })
 }
 
 #[derive(Deserialize)]
@@ -1392,20 +1457,33 @@ async fn post_client_log(
     State(st): State<AppState>,
     Json(c): Json<ClientLog>,
 ) -> Json<serde_json::Value> {
-    let msg = c.msg.chars().filter(|ch| !ch.is_control()).take(400).collect::<String>();
+    let msg = c
+        .msg
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(400)
+        .collect::<String>();
     if msg.trim().is_empty() {
         return Json(serde_json::json!({ "ok": false, "reason": "empty" }));
     }
 
     let mut parts: Vec<String> = Vec::new();
     for (k, v) in c.detail.iter().take(12) {
-        let k: String = k.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(24).collect();
+        let k: String = k
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .take(24)
+            .collect();
         let v: String = v.chars().filter(|ch| !ch.is_control()).take(120).collect();
         if !k.is_empty() {
             parts.push(format!("{k}={v}"));
         }
     }
-    let line = if parts.is_empty() { msg.clone() } else { format!("{msg} · {}", parts.join(" ")) };
+    let line = if parts.is_empty() {
+        msg.clone()
+    } else {
+        format!("{msg} · {}", parts.join(" "))
+    };
 
     // Drop a repeat of the same line within ten seconds. A <video> that cannot
     // decode fires error on every seek and every source change.
@@ -1475,7 +1553,13 @@ const TELEMETRY_MAX: u64 = 2 * 1024 * 1024;
 /// rather than trusted - the file is meant to be safe to hand to someone, and
 /// that guarantee has to hold on the WRITE side, not the read side.
 const ALLOWED_KINDS: &[&str] = &[
-    "shortcut", "shortcut_miss", "shortcut_blocked", "click", "menu", "export", "error",
+    "shortcut",
+    "shortcut_miss",
+    "shortcut_blocked",
+    "click",
+    "menu",
+    "export",
+    "error",
 ];
 
 /// Identifiers are `[a-z0-9_.:+-]`, capped. A file name or a typed path cannot
@@ -1485,7 +1569,9 @@ fn safe_id(v: &str) -> Option<String> {
     if v.is_empty() || v.len() > 48 {
         return None;
     }
-    if v.chars().all(|c| c.is_ascii_alphanumeric() || "_.:+-".contains(c)) {
+    if v.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_.:+-".contains(c))
+    {
         Some(v.to_string())
     } else {
         None
@@ -1515,9 +1601,17 @@ async fn post_telemetry(
         if !ALLOWED_KINDS.contains(&e.kind.as_str()) {
             continue;
         }
-        let (Some(id), Some(kind)) = (safe_id(&e.id), safe_id(&e.kind)) else { continue };
+        let (Some(id), Some(kind)) = (safe_id(&e.id), safe_id(&e.kind)) else {
+            continue;
+        };
         let detail = e.detail.as_deref().and_then(safe_id);
-        let rec = StoredEvent { kind, id, detail, at: e.at, surface: surface.clone() };
+        let rec = StoredEvent {
+            kind,
+            id,
+            detail,
+            at: e.at,
+            surface: surface.clone(),
+        };
         if let Ok(line) = serde_json::to_string(&rec) {
             out.push_str(&line);
             out.push('\n');
@@ -1554,8 +1648,16 @@ async fn get_telemetry(State(st): State<AppState>) -> Json<serde_json::Value> {
         std::collections::HashMap::new();
     for line in text.lines() {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-            let kind = v.get("kind").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let kind = v
+                .get("kind")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let id = v
+                .get("id")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
             *counts.entry((kind, id)).or_insert(0) += 1;
             events.push(v);
         }
@@ -1565,7 +1667,7 @@ async fn get_telemetry(State(st): State<AppState>) -> Json<serde_json::Value> {
     let mut by_kind: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
     let mut pairs: Vec<((String, String), u64)> = counts.into_iter().collect();
-    pairs.sort_by(|a, b| b.1.cmp(&a.1));
+    pairs.sort_by_key(|p| std::cmp::Reverse(p.1));
     for ((kind, id), n) in pairs {
         by_kind
             .entry(kind)
@@ -1588,7 +1690,10 @@ async fn clear_telemetry(State(st): State<AppState>) -> Json<serde_json::Value> 
     Json(serde_json::json!({ "ok": true }))
 }
 
-async fn get_logs(State(st): State<AppState>, Query(q): Query<LogQuery>) -> Json<serde_json::Value> {
+async fn get_logs(
+    State(st): State<AppState>,
+    Query(q): Query<LogQuery>,
+) -> Json<serde_json::Value> {
     let want = q.level.trim().to_uppercase();
     let needle = q.contains.trim().to_lowercase();
     let job = q.job.trim().to_string();
@@ -1652,7 +1757,11 @@ async fn main() -> anyhow::Result<()> {
     }
 
     for r in &settings.roots {
-        let state = if PathBuf::from(&r.path).is_dir() { "ok" } else { "MISSING" };
+        let state = if PathBuf::from(&r.path).is_dir() {
+            "ok"
+        } else {
+            "MISSING"
+        };
         tracing::info!(name = %r.name, writable = r.writable, %state, "root");
     }
 
@@ -1666,7 +1775,10 @@ async fn main() -> anyhow::Result<()> {
             d
         }
         Err(e) => {
-            tracing::error!("cannot open the saved-edit database {}: {e}", db_file.display());
+            tracing::error!(
+                "cannot open the saved-edit database {}: {e}",
+                db_file.display()
+            );
             std::process::exit(1);
         }
     };
@@ -1743,7 +1855,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/check-path", post(check_path))
         .route("/api/logs", get(get_logs))
-        .route("/api/telemetry", get(get_telemetry).post(post_telemetry).delete(clear_telemetry))
+        .route(
+            "/api/telemetry",
+            get(get_telemetry)
+                .post(post_telemetry)
+                .delete(clear_telemetry),
+        )
         .route("/api/client-log", post(post_client_log))
         .route("/api/logs/clear", post(clear_logs))
         // ---- Phase 1: media analysis ----
@@ -1752,12 +1869,20 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/sprites", get(media::get_sprites))
         .route("/api/sprites/sheet", get(media::get_sprite_sheet))
         .route("/api/poster", get(media::get_poster))
-        .route("/api/waveform", get(media::get_waveform).delete(media::drop_waveform))
+        .route(
+            "/api/waveform",
+            get(media::get_waveform).delete(media::drop_waveform),
+        )
         .route("/api/deep-check", post(media::deep_check))
         .route("/api/cache", get(media::cache_info))
         .route("/api/cache/clear", post(media::cache_clear))
         // ---- Phase 3: saved edits and export ----
-        .route("/api/edit", get(edit::load_edit).post(edit::save_edit).delete(edit::delete_edit))
+        .route(
+            "/api/edit",
+            get(edit::load_edit)
+                .post(edit::save_edit)
+                .delete(edit::delete_edit),
+        )
         .route("/api/edits", get(edit::list_edits))
         // Bulk work on cut lists, all POST: a DELETE carrying a body is the one
         // shape a reverse proxy is liable to strip on the way through, and this

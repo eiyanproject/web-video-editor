@@ -40,7 +40,9 @@ pub fn cache_root() -> PathBuf {
 }
 
 async fn file_stat(p: &Path) -> Result<(u64, u64), ApiError> {
-    let md = tokio::fs::metadata(p).await.map_err(|_| ApiError::NotFound)?;
+    let md = tokio::fs::metadata(p)
+        .await
+        .map_err(|_| ApiError::NotFound)?;
     let mtime = md
         .modified()
         .ok()
@@ -149,7 +151,10 @@ async fn repaired_sibling(p: &Path) -> String {
     if stem.to_lowercase().ends_with("_fixed") {
         return String::new();
     }
-    let ext = p.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
+    let ext = p
+        .extension()
+        .map(|e| e.to_string_lossy().to_string())
+        .unwrap_or_default();
     let name = if ext.is_empty() {
         format!("{stem}_fixed")
     } else {
@@ -231,7 +236,10 @@ fn jstr(v: &serde_json::Value, k: &str) -> String {
 }
 fn jint(v: &serde_json::Value, k: &str) -> i64 {
     v.get(k)
-        .and_then(|x| x.as_i64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
+        .and_then(|x| {
+            x.as_i64()
+                .or_else(|| x.as_str().and_then(|s| s.parse().ok()))
+        })
         .unwrap_or(0)
 }
 
@@ -244,8 +252,10 @@ pub async fn probe_path(p: &Path) -> Result<Probe, ApiError> {
 async fn run_probe(p: &Path) -> Result<Probe, ApiError> {
     let out = tokio::process::Command::new("ffprobe")
         .args([
-            "-v", "error",
-            "-print_format", "json",
+            "-v",
+            "error",
+            "-print_format",
+            "json",
             "-show_format",
             "-show_streams",
         ])
@@ -258,7 +268,11 @@ async fn run_probe(p: &Path) -> Result<Probe, ApiError> {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(ApiError::Bad(format!(
             "ffprobe could not read this file: {}",
-            if err.is_empty() { "no details".into() } else { err }
+            if err.is_empty() {
+                "no details".into()
+            } else {
+                err
+            }
         )));
     }
 
@@ -267,7 +281,10 @@ async fn run_probe(p: &Path) -> Result<Probe, ApiError> {
 
     let fmt = root.get("format").cloned().unwrap_or_default();
     let empty = vec![];
-    let streams = root.get("streams").and_then(|s| s.as_array()).unwrap_or(&empty);
+    let streams = root
+        .get("streams")
+        .and_then(|s| s.as_array())
+        .unwrap_or(&empty);
 
     let v = streams.iter().find(|s| jstr(s, "codec_type") == "video");
     let mut findings = Vec::new();
@@ -299,13 +316,23 @@ async fn run_probe(p: &Path) -> Result<Probe, ApiError> {
                 container: jstr(&fmt, "format_name"),
                 duration,
                 bit_rate: jint(&fmt, "bit_rate").max(0) as u64,
-                video_codec: String::new(), profile: String::new(), level: 0,
-                width: 0, height: 0, pix_fmt: String::new(),
-                fps: 0.0, avg_fps: 0.0, vfr: false,
-                field_order: String::new(), sar: String::new(), color_space: String::new(),
+                video_codec: String::new(),
+                profile: String::new(),
+                level: 0,
+                width: 0,
+                height: 0,
+                pix_fmt: String::new(),
+                fps: 0.0,
+                avg_fps: 0.0,
+                vfr: false,
+                field_order: String::new(),
+                sar: String::new(),
+                color_space: String::new(),
                 audio: vec![],
-                smartcut_ok: false, browser_playable: false,
-                audio_timeline_ok: true, audio_timeline_drift: 0.0,
+                smartcut_ok: false,
+                browser_playable: false,
+                audio_timeline_ok: true,
+                audio_timeline_drift: 0.0,
                 repaired: String::new(),
                 findings,
             });
@@ -373,7 +400,11 @@ async fn run_probe(p: &Path) -> Result<Probe, ApiError> {
     let (audio_timeline_ok, audio_timeline_drift) = audio_timeline(streams);
     // Only looked for when there is damage to answer for, so a healthy file
     // costs no extra filesystem call - which matters on a network share.
-    let repaired = if audio_timeline_ok { String::new() } else { repaired_sibling(p).await };
+    let repaired = if audio_timeline_ok {
+        String::new()
+    } else {
+        repaired_sibling(p).await
+    };
     if !audio_timeline_ok {
         findings.push(Finding {
             level: "warn".into(),
@@ -392,10 +423,9 @@ async fn run_probe(p: &Path) -> Result<Probe, ApiError> {
     }
 
     // Browser playback is a separate question from whether we can edit it.
-    let video_ok = matches!(codec.as_str(), "h264" | "vp8" | "vp9" | "av1")
-        || (codec == "hevc"); // Safari/Edge manage HEVC; Chrome often does not
-    let container_ok = container.contains("mp4") || container.contains("mov")
-        || container.contains("webm");
+    let video_ok = matches!(codec.as_str(), "h264" | "vp8" | "vp9" | "av1") || (codec == "hevc"); // Safari/Edge manage HEVC; Chrome often does not
+    let container_ok =
+        container.contains("mp4") || container.contains("mov") || container.contains("webm");
     let audio_ok = audio.is_empty() || audio.iter().any(|a| a.browser_playable);
     let browser_playable = video_ok && container_ok && audio_ok;
 
@@ -406,10 +436,17 @@ async fn run_probe(p: &Path) -> Result<Probe, ApiError> {
         });
     }
     if !audio_ok {
-        let bad: Vec<String> = audio.iter().filter(|a| !a.browser_playable).map(|a| a.codec.clone()).collect();
+        let bad: Vec<String> = audio
+            .iter()
+            .filter(|a| !a.browser_playable)
+            .map(|a| a.codec.clone())
+            .collect();
         findings.push(Finding {
             level: "info".into(),
-            message: format!("Audio ({}) will not play in the browser. Export keeps it untouched.", bad.join(", ")),
+            message: format!(
+                "Audio ({}) will not play in the browser. Export keeps it untouched.",
+                bad.join(", ")
+            ),
         });
     }
     if codec == "hevc" {
@@ -496,7 +533,10 @@ pub async fn get_probe(
     }
     tracing::info!(
         "probed ({}x{} {} {:.3}fps)",
-        probe.width, probe.height, probe.video_codec, probe.fps
+        probe.width,
+        probe.height,
+        probe.video_codec,
+        probe.fps
     );
     Ok(Json(probe))
 }
@@ -519,7 +559,11 @@ pub struct Keyframes {
 /// stream-copy boundaries. Exposed separately so a job never has to go back out
 /// through HTTP to get at its own process's cache.
 pub async fn load_keyframes(st: &AppState, raw: &str) -> Result<Vec<f64>, ApiError> {
-    let q = PathQuery { path: raw.to_string(), refresh: false, peek: false };
+    let q = PathQuery {
+        path: raw.to_string(),
+        refresh: false,
+        peek: false,
+    };
     let kf = get_keyframes(State(st.clone()), Query(q)).await?;
     Ok(kf.0.times)
 }
@@ -559,10 +603,14 @@ pub async fn get_keyframes(
     // Demux only, no decoding: even a two-hour file takes a couple of seconds.
     let out = tokio::process::Command::new("ffprobe")
         .args([
-            "-v", "error",
-            "-select_streams", "v:0",
-            "-show_entries", "packet=pts_time,flags",
-            "-of", "csv=p=0",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "packet=pts_time,flags",
+            "-of",
+            "csv=p=0",
         ])
         .arg(&p)
         .output()
@@ -583,7 +631,11 @@ pub async fn get_keyframes(
     times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
 
     let gaps: Vec<f64> = times.windows(2).map(|w| w[1] - w[0]).collect();
-    let avg_gap = if gaps.is_empty() { 0.0 } else { gaps.iter().sum::<f64>() / gaps.len() as f64 };
+    let avg_gap = if gaps.is_empty() {
+        0.0
+    } else {
+        gaps.iter().sum::<f64>() / gaps.len() as f64
+    };
     let max_gap = gaps.iter().cloned().fold(0.0, f64::max);
 
     let kf = Keyframes {
@@ -598,7 +650,8 @@ pub async fn get_keyframes(
     }
     tracing::info!(
         "indexed {} keyframes ({:.1}s average gap)",
-        kf.times.len(), kf.avg_gap
+        kf.times.len(),
+        kf.avg_gap
     );
     Ok(Json(kf))
 }
@@ -648,15 +701,26 @@ async fn build_sprites(p: PathBuf, dir: PathBuf, probe: Probe) {
     let interval = pick_interval(probe.duration);
     let tile_h = if probe.width > 0 {
         let h = (TILE_W as f64 * probe.height as f64 / probe.width as f64).round() as i64;
-        if h % 2 == 0 { h } else { h + 1 }
+        if h % 2 == 0 {
+            h
+        } else {
+            h + 1
+        }
     } else {
         90
     };
     let count = ((probe.duration / interval).ceil() as i64).max(1);
 
     let mut index = SpriteIndex {
-        interval, tile_w: TILE_W, tile_h, cols: COLS, rows: ROWS,
-        sheets: 0, count, done: false, error: String::new(),
+        interval,
+        tile_w: TILE_W,
+        tile_h,
+        cols: COLS,
+        rows: ROWS,
+        sheets: 0,
+        count,
+        done: false,
+        error: String::new(),
     };
     let write_index = |ix: &SpriteIndex| {
         let path = dir.join("sprites.json");
@@ -675,9 +739,26 @@ async fn build_sprites(p: PathBuf, dir: PathBuf, probe: Probe) {
 
     let t0 = std::time::Instant::now();
     let out = tokio::process::Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-skip_frame", "nokey"])
-        .arg("-i").arg(&p)
-        .args(["-an", "-sn", "-vf", &vf, "-fps_mode", "passthrough", "-q:v", "5"])
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-skip_frame",
+            "nokey",
+        ])
+        .arg("-i")
+        .arg(&p)
+        .args([
+            "-an",
+            "-sn",
+            "-vf",
+            &vf,
+            "-fps_mode",
+            "passthrough",
+            "-q:v",
+            "5",
+        ])
         .arg(&pattern)
         .output()
         .await;
@@ -697,7 +778,9 @@ async fn build_sprites(p: PathBuf, dir: PathBuf, probe: Probe) {
             write_index(&index);
             tracing::info!(
                 "built {} sprite sheet(s) in {:.1}s (every {}s)",
-                n, t0.elapsed().as_secs_f64(), interval
+                n,
+                t0.elapsed().as_secs_f64(),
+                interval
             );
         }
         Ok(o) => {
@@ -733,7 +816,10 @@ pub async fn get_sprites(
 
     if q.peek {
         // Nothing cached and the caller only wanted to look.
-        return Ok(Json(SpriteIndex { done: false, ..Default::default() }));
+        return Ok(Json(SpriteIndex {
+            done: false,
+            ..Default::default()
+        }));
     }
 
     // Not built (or a rebuild was asked for): start one and report "in progress"
@@ -741,7 +827,10 @@ pub async fn get_sprites(
     {
         let mut running = st.sprite_jobs.write().await;
         if running.contains(&p) {
-            return Ok(Json(SpriteIndex { done: false, ..Default::default() }));
+            return Ok(Json(SpriteIndex {
+                done: false,
+                ..Default::default()
+            }));
         }
         running.insert(p.clone());
     }
@@ -766,7 +855,10 @@ pub async fn get_sprites(
         st2.sprite_jobs.write().await.remove(&p2);
     });
 
-    Ok(Json(SpriteIndex { done: false, ..Default::default() }))
+    Ok(Json(SpriteIndex {
+        done: false,
+        ..Default::default()
+    }))
 }
 
 #[derive(Deserialize)]
@@ -786,7 +878,9 @@ pub async fn get_sprite_sheet(
 
     let (_p, dir) = resolve_with_cache(&st, &q.path).await?;
     let file = sprite_dir(&dir).join(format!("sheet_{:04}.jpg", q.n));
-    let bytes = tokio::fs::read(&file).await.map_err(|_| ApiError::NotFound)?;
+    let bytes = tokio::fs::read(&file)
+        .await
+        .map_err(|_| ApiError::NotFound)?;
 
     Ok((
         [
@@ -818,10 +912,13 @@ pub async fn get_poster(
     if !q.refresh {
         if let Ok(b) = tokio::fs::read(&file).await {
             return Ok((
-                [(header::CONTENT_TYPE, "image/jpeg"),
-                 (header::CACHE_CONTROL, "public, max-age=31536000, immutable")],
+                [
+                    (header::CONTENT_TYPE, "image/jpeg"),
+                    (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                ],
                 b,
-            ).into_response());
+            )
+                .into_response());
         }
     }
 
@@ -831,8 +928,17 @@ pub async fn get_poster(
         // -noaccurate_seek lands on the nearest keyframe instead of decoding
         // forward to an exact timestamp. For a thumbnail the difference is
         // invisible and it is dramatically cheaper on a 4K file over a share.
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-noaccurate_seek", "-ss", "60"])
-        .arg("-i").arg(&p)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-noaccurate_seek",
+            "-ss",
+            "60",
+        ])
+        .arg("-i")
+        .arg(&p)
         .args(["-frames:v", "1", "-vf", "scale=240:-2", "-q:v", "4"])
         .arg(&file)
         .output()
@@ -843,19 +949,25 @@ pub async fn get_poster(
         // Short clip? Try the very beginning before giving up.
         let _ = tokio::process::Command::new("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-y"])
-            .arg("-i").arg(&p)
+            .arg("-i")
+            .arg(&p)
             .args(["-frames:v", "1", "-vf", "scale=240:-2", "-q:v", "4"])
             .arg(&file)
             .output()
             .await;
     }
 
-    let bytes = tokio::fs::read(&file).await.map_err(|_| ApiError::NotFound)?;
+    let bytes = tokio::fs::read(&file)
+        .await
+        .map_err(|_| ApiError::NotFound)?;
     Ok((
-        [(header::CONTENT_TYPE, "image/jpeg"),
-         (header::CACHE_CONTROL, "public, max-age=31536000, immutable")],
+        [
+            (header::CONTENT_TYPE, "image/jpeg"),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
         bytes,
-    ).into_response())
+    )
+        .into_response())
 }
 
 // ---------------------------------------------------------------- waveform
@@ -879,12 +991,16 @@ const WAVE_TTL_SECS: u64 = 3600;
 /// Deletes waveform caches older than the TTL. Runs on a timer from main.
 pub async fn sweep_waveforms() {
     let root = cache_root();
-    let Ok(mut rd) = tokio::fs::read_dir(&root).await else { return };
+    let Ok(mut rd) = tokio::fs::read_dir(&root).await else {
+        return;
+    };
     let now = std::time::SystemTime::now();
     let mut removed = 0;
     while let Ok(Some(e)) = rd.next_entry().await {
         let f = e.path().join("waveform.json");
-        let Ok(md) = tokio::fs::metadata(&f).await else { continue };
+        let Ok(md) = tokio::fs::metadata(&f).await else {
+            continue;
+        };
         let age = md.modified().ok().and_then(|t| now.duration_since(t).ok());
         if age.map(|a| a.as_secs() > WAVE_TTL_SECS).unwrap_or(false)
             && tokio::fs::remove_file(&f).await.is_ok()
@@ -949,14 +1065,20 @@ pub async fn get_waveform(
     // streamed through a pipe rather than written anywhere.
     let mut child = tokio::process::Command::new("ffmpeg")
         .args(["-hide_banner", "-v", "error", "-nostdin"])
-        .arg("-i").arg(&p)
-        .args(["-map", "0:a:0", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"])
+        .arg("-i")
+        .arg(&p)
+        .args([
+            "-map", "0:a:0", "-ac", "1", "-ar", "8000", "-f", "s16le", "-",
+        ])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|e| ApiError::Internal(format!("cannot run ffmpeg: {e}")))?;
 
-    let mut out = child.stdout.take().ok_or_else(|| ApiError::Internal("no output".into()))?;
+    let mut out = child
+        .stdout
+        .take()
+        .ok_or_else(|| ApiError::Internal("no output".into()))?;
     let total_samples = (probe.duration * 8000.0).max(1.0);
     let per_bucket = (total_samples / WAVE_BUCKETS as f64).max(1.0);
 
@@ -965,12 +1087,15 @@ pub async fn get_waveform(
     let mut sample_index = 0f64;
 
     loop {
-        let n = out.read(&mut buf).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+        let n = out
+            .read(&mut buf)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
         if n == 0 {
             break;
         }
-        for chunk in buf[..n].chunks_exact(2) {
-            let v = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / 32768.0;
+        for chunk in buf[..n].as_chunks::<2>().0 {
+            let v = i16::from_le_bytes(*chunk) as f32 / 32768.0;
             let b = ((sample_index / per_bucket) as usize).min(WAVE_BUCKETS - 1);
             let a = v.abs();
             if a > peaks[b] {
@@ -1004,7 +1129,9 @@ pub async fn drop_waveform(
     let Ok((_p, dir)) = resolve_with_cache(&st, &q.path).await else {
         return Json(serde_json::json!({ "ok": true, "removed": false }));
     };
-    let removed = tokio::fs::remove_file(dir.join("waveform.json")).await.is_ok();
+    let removed = tokio::fs::remove_file(dir.join("waveform.json"))
+        .await
+        .is_ok();
     Json(serde_json::json!({ "ok": true, "removed": removed }))
 }
 
@@ -1044,7 +1171,8 @@ pub async fn deep_check(
     // Head.
     let head = tokio::process::Command::new("ffmpeg")
         .args(["-hide_banner", "-v", "error", "-t", "20"])
-        .arg("-i").arg(&p)
+        .arg("-i")
+        .arg(&p)
         .args(["-f", "null", "-"])
         .output()
         .await
@@ -1057,7 +1185,8 @@ pub async fn deep_check(
     // Tail - where truncation actually bites.
     let tail = tokio::process::Command::new("ffmpeg")
         .args(["-hide_banner", "-v", "error", "-sseof", "-20"])
-        .arg("-i").arg(&p)
+        .arg("-i")
+        .arg(&p)
         .args(["-f", "null", "-"])
         .output()
         .await
@@ -1070,7 +1199,11 @@ pub async fn deep_check(
     let ok = errors.is_empty();
     tracing::info!(
         "deep check: {}",
-        if ok { "clean".to_string() } else { format!("{} problem(s)", errors.len()) }
+        if ok {
+            "clean".to_string()
+        } else {
+            format!("{} problem(s)", errors.len())
+        }
     );
 
     Ok(Json(DeepCheck {
@@ -1112,7 +1245,11 @@ pub async fn cache_info(State(_st): State<AppState>) -> Json<CacheInfo> {
     }
     walk(&root, &mut entries, &mut bytes, true);
 
-    Json(CacheInfo { path: root.to_string_lossy().to_string(), entries, bytes })
+    Json(CacheInfo {
+        path: root.to_string_lossy().to_string(),
+        entries,
+        bytes,
+    })
 }
 
 pub async fn cache_clear(State(_st): State<AppState>) -> Json<serde_json::Value> {

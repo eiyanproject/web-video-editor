@@ -100,13 +100,18 @@ impl Metrics {
             *m.requests
                 .entry((route.to_string(), method.to_string(), status))
                 .or_insert(0) += 1;
-            m.durations.entry(route.to_string()).or_default().observe(secs);
+            m.durations
+                .entry(route.to_string())
+                .or_default()
+                .observe(secs);
         }
     }
 }
 
 fn esc(v: &str) -> String {
-    v.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ")
+    v.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', " ")
 }
 
 /// Renders the Prometheus text exposition format.
@@ -122,7 +127,9 @@ pub async fn render(st: &AppState) -> String {
     ));
 
     if let Ok(m) = st.metrics.inner.lock() {
-        out.push_str("# HELP veditor_requests_total HTTP requests by route template, method and status.\n");
+        out.push_str(
+            "# HELP veditor_requests_total HTTP requests by route template, method and status.\n",
+        );
         out.push_str("# TYPE veditor_requests_total counter\n");
         for ((route, method, status), n) in m.requests.iter() {
             out.push_str(&format!(
@@ -134,7 +141,9 @@ pub async fn render(st: &AppState) -> String {
             ));
         }
 
-        out.push_str("# HELP veditor_request_duration_seconds Request latency by route template.\n");
+        out.push_str(
+            "# HELP veditor_request_duration_seconds Request latency by route template.\n",
+        );
         out.push_str("# TYPE veditor_request_duration_seconds histogram\n");
         for (route, h) in m.durations.iter() {
             for (i, b) in BUCKETS.iter().enumerate() {

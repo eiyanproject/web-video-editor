@@ -84,7 +84,13 @@ fn title_key(source: &Path) -> String {
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "clip".into());
     stem.chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
         .take(80)
         .collect()
 }
@@ -173,8 +179,16 @@ pub async fn load_edit(
 
     // Saved against this very file, or against another copy of it?
     let same_path = edit.source == src.to_string_lossy();
-    edit.matched_by = if same_path { "path".into() } else { "title".into() };
-    edit.saved_for = if same_path { String::new() } else { edit.source.clone() };
+    edit.matched_by = if same_path {
+        "path".into()
+    } else {
+        "title".into()
+    };
+    edit.saved_for = if same_path {
+        String::new()
+    } else {
+        edit.source.clone()
+    };
 
     if let Ok(md) = tokio::fs::metadata(&src).await {
         let mtime = md
@@ -194,9 +208,7 @@ pub async fn load_edit(
     }
 
     if !same_path {
-        tracing::info!(
-            "cuts loaded by title from a differently-pathed save"
-        );
+        tracing::info!("cuts loaded by title from a differently-pathed save");
     }
     Ok(Json(Some(edit)))
 }
@@ -435,7 +447,10 @@ fn validate(edit: &SavedEdit) -> Result<(), String> {
                 ));
             }
         } else if s.start > 0.002 {
-            return Err(format!("first segment starts at {:.3}s, not at zero", s.start));
+            return Err(format!(
+                "first segment starts at {:.3}s, not at zero",
+                s.start
+            ));
         }
         prev_end = Some(s.end);
     }
@@ -469,12 +484,10 @@ pub async fn import_edits(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let items: Vec<serde_json::Value> = match body {
         serde_json::Value::Array(a) => a,
-        serde_json::Value::Object(ref o) if o.contains_key("edits") => {
-            match o.get("edits") {
-                Some(serde_json::Value::Array(a)) => a.clone(),
-                _ => return Err(ApiError::Bad("\"edits\" is not a list".into())),
-            }
-        }
+        serde_json::Value::Object(ref o) if o.contains_key("edits") => match o.get("edits") {
+            Some(serde_json::Value::Array(a)) => a.clone(),
+            _ => return Err(ApiError::Bad("\"edits\" is not a list".into())),
+        },
         other @ serde_json::Value::Object(_) => vec![other],
         _ => {
             return Err(ApiError::Bad(
@@ -509,12 +522,18 @@ pub async fn import_edits(
         let mut edit: SavedEdit = match serde_json::from_value(item.clone()) {
             Ok(e) => e,
             Err(e) => {
-                rejected.push(Rejected { name: label, reason: format!("not a cut list: {e}") });
+                rejected.push(Rejected {
+                    name: label,
+                    reason: format!("not a cut list: {e}"),
+                });
                 continue;
             }
         };
         if let Err(reason) = validate(&edit) {
-            rejected.push(Rejected { name: label, reason });
+            rejected.push(Rejected {
+                name: label,
+                reason,
+            });
             continue;
         }
 
@@ -656,10 +675,7 @@ pub async fn delete_edits(
 /// getting them back.
 pub async fn download_db(State(st): State<AppState>) -> Result<Response, ApiError> {
     let bytes = st.db.snapshot().await?;
-    let name = format!(
-        "edits-{}.db",
-        chrono_ish_date(now())
-    );
+    let name = format!("edits-{}.db", chrono_ish_date(now()));
     tracing::info!("database download: {} bytes", bytes.len());
 
     Ok((
@@ -705,7 +721,8 @@ mod tests {
     }
 
     fn temp_db(name: &str) -> (crate::db::Db, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("veditor-edit-test-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("veditor-edit-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         (crate::db::Db::open(&dir.join("edits.db")).unwrap(), dir)
     }
@@ -742,7 +759,11 @@ mod tests {
 
     #[test]
     fn order_is_by_saved_at_with_file_position_kept() {
-        let items = vec![item("/x/a.mp4", 300, 1.0), item("/x/b.mp4", 100, 1.0), item("/x/c.mp4", 200, 1.0)];
+        let items = vec![
+            item("/x/a.mp4", 300, 1.0),
+            item("/x/b.mp4", 100, 1.0),
+            item("/x/c.mp4", 200, 1.0),
+        ];
         let order: Vec<(usize, u64)> = by_saved_at(&items)
             .into_iter()
             .map(|(i, v)| (i, v["saved_at"].as_u64().unwrap()))
@@ -754,7 +775,12 @@ mod tests {
     fn undated_items_sort_oldest_and_ties_keep_file_order() {
         let mut undated = item("/x/a.mp4", 0, 1.0);
         undated.as_object_mut().unwrap().remove("saved_at");
-        let items = vec![item("/x/b.mp4", 50, 1.0), undated, item("/x/c.mp4", 50, 1.0), item("/x/d.mp4", 0, 1.0)];
+        let items = vec![
+            item("/x/b.mp4", 50, 1.0),
+            undated,
+            item("/x/c.mp4", 50, 1.0),
+            item("/x/d.mp4", 0, 1.0),
+        ];
         let idx: Vec<usize> = by_saved_at(&items).into_iter().map(|(i, _)| i).collect();
         assert_eq!(idx, vec![1, 3, 0, 2]);
     }

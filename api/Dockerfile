@@ -18,4 +18,6 @@ COPY --from=build /app/target/release/veditor-api /usr/local/bin/veditor-api
 ENV VEDITOR_CONFIG=/config/settings.json \
     VEDITOR_BIND=0.0.0.0:8080
 EXPOSE 8080
+# Runs as root on purpose: the API mounts the SMB shares with mount.cifs (CAP_SYS_ADMIN in docker-compose.yml).
+# nosemgrep: dockerfile.security.missing-user.missing-user
 CMD ["veditor-api"]

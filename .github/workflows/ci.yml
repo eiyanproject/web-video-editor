@@ -1,0 +1,27 @@
+# The shared homelab checks, one job per part, on the homelab runner (CT 117):
+#   api  the Rust backend (api/)
+#   ui   the React + TypeScript front ends (ui/)
+# The coverage gate is today's number rounded down: raise it as tests grow.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  api:
+    uses: eiyanproject/homelab/.github/workflows/rust.yml@main
+    with:
+      working-directory: api
+      coverage-min: 18
+      runs-on: '["self-hosted","homelab"]'
+  ui:
+    uses: eiyanproject/homelab/.github/workflows/typescript.yml@main
+    with:
+      working-directory: ui
+      runs-on: '["self-hosted","homelab"]'
