@@ -77,6 +77,11 @@ bounded, rotating local copy is also kept for the in-app viewer — see
 
 Register in the monitoring repo's `targets/services.json`.
 
+Errors: GlitchTip, through the Sentry SDKs, off unless `SENTRY_DSN` is set
+(`api/src/errors.rs`, `ui/src/lib/errors.ts`, HANDOVER §2). Browser reports go
+through the API's `/api/error-report` relay. Nothing sent may carry a file path:
+keep URLs cut to their path and leave console breadcrumbs off.
+
 ## Conventions
 
 - Nothing that reads a whole file happens without an explicit user action, and

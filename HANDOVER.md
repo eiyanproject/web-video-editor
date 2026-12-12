@@ -62,6 +62,35 @@ listened on when they exist. Behind a reverse proxy, terminate TLS at the proxy 
 point it at port 80 — `X-Forwarded-For`, `X-Forwarded-Proto` and `Range` all pass
 through, so streaming and seeking survive the hop.
 
+### Error reporting (GlitchTip)
+
+Added 2026-12-13. Off unless `SENTRY_DSN` is set in `.env` (the installer keeps
+`.env` across updates, and `docker-compose.yml` passes it to the API). The DSN is
+in GlitchTip (`http://192.168.0.117:8000`) -> the `web-video-editor` project ->
+Settings -> Client Keys. After adding it, re-run `./install.sh` (or
+`docker compose up -d api`). `SENTRY_ENVIRONMENT` defaults to `production`; the
+dev compose file sends `dev`.
+
+- **Server** (`api/src/errors.rs`): the Rust `sentry` SDK. Every `tracing::error!`
+  and every panic is an issue; this crate's `info!`/`warn!` lines are breadcrumbs.
+  Lines from other crates are dropped (they can carry request URIs), and
+  `/api/client-log` lines are breadcrumbs only - a browser that cannot decode a
+  file is not a bug here. The log-hygiene test already keeps file paths out.
+- **Browser** (`ui/src/lib/errors.ts`, both front ends): asks
+  `GET /api/error-report/config`; when reporting is off the Sentry SDK is never
+  downloaded (it is a separate ~157 kB gzipped chunk). When on, uncaught errors,
+  unhandled rejections and uncaught React render errors are sent to
+  `POST /api/error-report` on this server, which forwards them to GlitchTip's
+  envelope endpoint - always the project in `SENTRY_DSN`, whatever the envelope
+  says, capped at 512 kB. So it works wherever the UI is opened from, and
+  GlitchTip never needs to be reachable from the browser.
+- **Privacy**: no user info, cookies, headers, bodies or query strings; every URL
+  is cut back to its path (file paths only ever travel in query strings) and
+  console lines are not kept. Errors only: no tracing, sessions or replays.
+- **Not done**: source maps are not uploaded, so browser stack traces show
+  minified names. GlitchTip must be plain `http` - the API's HTTP client is
+  built without TLS.
+
 ### Verifying a deployment
 
 ```bash

@@ -41,6 +41,9 @@ services:
       VEDITOR_CACHE: "/cache"
       VEDITOR_BIND: "0.0.0.0:8080"
       RUST_LOG: "veditor_api=debug,tower_http=info"
+      # Error reporting to GlitchTip, off unless SENTRY_DSN is set in the shell.
+      SENTRY_DSN: "${SENTRY_DSN:-}"
+      SENTRY_ENVIRONMENT: "dev"
       CARGO_BUILD_JOBS: "2"
     # mount.cifs needs CAP_SYS_ADMIN. If mounting still fails on Docker Desktop,
     # swap these two lines for `privileged: true`.

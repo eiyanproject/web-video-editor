@@ -26,6 +26,9 @@ services:
       VEDITOR_CACHE: "/cache"
       VEDITOR_BIND: "0.0.0.0:8080"
       RUST_LOG: "${RUST_LOG:-veditor_api=info,tower_http=warn}"
+      # Error reporting to GlitchTip (server and browser). Empty = off.
+      SENTRY_DSN: "${SENTRY_DSN:-}"
+      SENTRY_ENVIRONMENT: "${SENTRY_ENVIRONMENT:-production}"
     # mount.cifs needs CAP_SYS_ADMIN. If mounting fails on an unusual host,
     # replace these with `privileged: true`.
     cap_add:

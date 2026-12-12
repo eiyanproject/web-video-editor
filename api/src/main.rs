@@ -11,6 +11,7 @@
 
 mod db;
 mod edit;
+mod errors;
 mod export;
 mod media;
 mod obs;
@@ -467,6 +468,8 @@ pub struct AppState {
     pub metrics: obs::Metrics,
     /// Last client-reported line and when, for dedupe.
     pub last_client_log: Arc<Mutex<Option<(String, std::time::Instant)>>>,
+    /// Error reporting to GlitchTip - see `errors.rs`. Off without `SENTRY_DSN`.
+    pub reporting: errors::Reporting,
 }
 
 fn now_secs() -> u64 {
@@ -1733,6 +1736,13 @@ async fn health() -> &'static str {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     use tracing_subscriber::prelude::*;
+    // Error reporting starts first so a failure anywhere below is caught. The
+    // guard flushes queued events when main returns.
+    let reporting = errors::settings_from(
+        std::env::var("SENTRY_DSN").ok().as_deref(),
+        std::env::var("SENTRY_ENVIRONMENT").ok().as_deref(),
+    );
+    let _sentry = errors::init(&reporting);
     let logs = LogBuffer::default();
     tracing_subscriber::registry()
         .with(
@@ -1740,7 +1750,17 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or_else(|_| "veditor_api=debug,tower_http=info".into()),
         )
         .with(CaptureLayer(logs.clone()))
+        .with(reporting.dsn.is_some().then(errors::layer))
         .init();
+    // Separate statements, each ending in `);`, so the log-hygiene scanner
+    // reads each call on its own.
+    if reporting.dsn.is_some() {
+        tracing::info!("error reporting on (environment {})", reporting.environment);
+    } else if let Some(problem) = &reporting.problem {
+        tracing::warn!("error reporting off: {problem}");
+    } else {
+        tracing::info!("error reporting off (no SENTRY_DSN)");
+    }
 
     let config_path = PathBuf::from(
         std::env::var("VEDITOR_CONFIG").unwrap_or_else(|_| "/config/settings.json".to_string()),
@@ -1799,6 +1819,7 @@ async fn main() -> anyhow::Result<()> {
         limits: Limits::default(),
         metrics: obs::Metrics::default(),
         last_client_log: Arc::new(Mutex::new(None)),
+        reporting,
     };
 
     // Beside settings.json, which is the path already bind-mounted to survive a
@@ -1862,6 +1883,14 @@ async fn main() -> anyhow::Result<()> {
                 .delete(clear_telemetry),
         )
         .route("/api/client-log", post(post_client_log))
+        // Browser error reports, relayed to GlitchTip - see errors.rs.
+        .route("/api/error-report/config", get(errors::get_config))
+        .route(
+            "/api/error-report",
+            post(errors::post_envelope).layer(axum::extract::DefaultBodyLimit::max(
+                errors::MAX_ENVELOPE_BYTES,
+            )),
+        )
         .route("/api/logs/clear", post(clear_logs))
         // ---- Phase 1: media analysis ----
         .route("/api/probe", get(media::get_probe))

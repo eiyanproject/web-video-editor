@@ -15,6 +15,8 @@ anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+sentry = { version = "0.49", default-features = false, features = ["backtrace", "contexts", "panic", "tracing", "ureq"] }
+ureq = { version = "3", default-features = false }
 
 [profile.dev]
 # Keeps peak build memory down; the WSL VM here is capped at ~3.7 GB.
