@@ -13,7 +13,7 @@ three, with different jobs:
 | | |
 |---|---|
 | `HANDOVER.md` | what exists and why. **Authoritative** — when any other document disagrees with it, the other one is the bug |
-| `README.md` | the public pitch. Only when user-visible behaviour changes |
+| `README.md` | the one-page public pitch; the full reference is `docs/DETAILS.md`, and each folder has a short `README.md`. Only when user-visible behaviour (or a folder's contents) changes |
 | the Obsidian vault | `C:\Users\USERR\Documents\AI Things\Web Video Editor\` — 33 flat notes, one per concern, carrying the reasoning in more depth than HANDOVER has room for **and a code reference** (see below) |
 
 `PLAN.md` is a record of original intent and is **never** edited. When the code
